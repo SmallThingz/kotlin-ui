@@ -2,6 +2,7 @@ package smallthingz.ui.zfm
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -81,10 +82,32 @@ class ZfmSearchInputHostTest {
         fun dispose() { close.close(); clear.close() }
     }
 
-    private fun place(view: View, width: Int, mode: Int = View.MeasureSpec.EXACTLY) {
-        view.measure(View.MeasureSpec.makeMeasureSpec(width, mode),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+    /** Traverse the actual decor; never relocate attached content underneath window chrome. */
+    private fun place(root: ViewGroup, width: Int) {
+        val activity = root.context as ComponentActivity
+        activity.window.setLayout(width, 873)
+        val decor = activity.window.decorView
+        decor.requestLayout()
+        decor.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(873, View.MeasureSpec.EXACTLY))
+        decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        assertSame(content, root.parent)
+        assertEquals("Content owns the root origin", content.paddingTop, root.top)
+        assertEquals("Content owns the root width", width - content.paddingLeft - content.paddingRight, root.width)
+    }
+
+    private fun assertDirection(scene: Scene, rtl: Boolean) {
+        val expected = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        for (view in listOf(scene.input, scene.editor, scene.close, scene.clear)) {
+            var current: View? = view
+            while (current != null) {
+                assertEquals("Resolved direction for ${current.javaClass.simpleName}", expected, current.layoutDirection)
+                if (current === scene.input) break
+                current = current.parent as? View
+            }
+        }
     }
     /** Painted view hull in the actual attached window, independent of EditText.scrollX. */
     private fun bounds(root: ViewGroup, child: View): Rect {
@@ -112,6 +135,8 @@ class ZfmSearchInputHostTest {
                         current.clear.visibility = if (query.isEmpty()) View.INVISIBLE else View.VISIBLE
                     }
                     place(windowRoot, width)
+                    assertDirection(scene, rtl)
+                    before?.let { assertDirection(it, rtl) }
                     val tag = "font${scale.toInt()}-${if (rtl) "rtl-light" else "ltr-dark"}-${width}-$stage"
                     if (width != 600) {
                         render(scene.input, "after-$tag", scene.theme)
@@ -207,18 +232,24 @@ class ZfmSearchInputHostTest {
         for (scale in listOf(1f, 2f)) for (rtl in listOf(false, true)) attached(rtl, scale) { candidate, root ->
             val predecessor = if (System.getProperty("zfm.search.predecessorClass") != null)
                 Scene(candidate.editor.context, candidate.theme, rtl, predecessor = true) else null
-            predecessor?.let { root.addView(it.input, 0, LinearLayout.LayoutParams(-1, -2)) }
             val scenes = listOfNotNull(predecessor?.let { true to it }, false to candidate)
             val nextActions = ArrayList<smallthingz.ui.components.NativeMaterialButtonView>()
+            val windowToken = candidate.input.windowToken
+            var slotBounds: List<Rect>? = null
             try {
                 for ((before, scene) in scenes) {
+                    // Each implementation alone occupies the same real decor content slot.
+                    // Stacking the predecessor above the candidate confounds pointer delivery.
+                    root.removeAllViews()
+                    root.addView(scene.input, LinearLayout.LayoutParams(-1, -2))
                     val next = scene.theme.button(root.context, "Next") {}.apply { contentDescription = "Next" }
                     nextActions.add(next)
-                    root.addView(next, root.indexOfChild(scene.input) + 1, LinearLayout.LayoutParams(-1, -2))
+                    root.addView(next, LinearLayout.LayoutParams(-1, -2))
                     scene.editor.text?.replace(0, scene.editor.length(), "zfmqa")
                     scene.clear.visibility = View.VISIBLE
                     place(root, 393)
-                    assertSame(candidate.input.windowToken, scene.input.windowToken)
+                    assertSame(windowToken, scene.input.windowToken)
+                    assertDirection(scene, rtl)
                     assertTrue(scene.editor.requestFocusFromTouch())
                     // Normal framework forward search, not a direct Clear focus assignment.
                     assertSame(scene.clear, scene.editor.focusSearch(View.FOCUS_FORWARD))
@@ -238,8 +269,14 @@ class ZfmSearchInputHostTest {
                     val cohort = "predecessor=$before font=$scale rtl=$rtl"
                     println("SEARCH_TOUCH_BEFORE $cohort clear=${bounds(root, scene.clear)} " +
                         "editor=${bounds(root, scene.editor)} scrollX=${scene.editor.scrollX}")
+                    val currentSlot = listOf(scene.input, scene.close, scene.clear).map(::screenBounds)
+                    if (slotBounds == null) slotBounds = currentSlot
+                    else assertEquals("Both controls and targets must occupy the identical screen slot at Clear dispatch",
+                        slotBounds, currentSlot)
                     val clearEvents = tap(root, scene.clear)
                     val afterClear = "clears=${scene.clears} closes=${scene.closes} query=${scene.editor.text}"
+                    assertEquals("Close must still occupy the shared slot after Clear dispatch",
+                        currentSlot[1], screenBounds(scene.close))
                     val closeEvents = tap(root, scene.close)
                     observedCallbacks.add("$cohort $afterClear finalClears=${scene.clears} finalCloses=${scene.closes} " +
                         "clearEvents=$clearEvents closeEvents=$closeEvents delivered=${scene.deliveredPointerEvents}")
@@ -261,37 +298,62 @@ class ZfmSearchInputHostTest {
                          dark: Boolean = true, width: Int = 393, check: (Scene, LinearLayout) -> Unit) {
         val originalQualifiers = RuntimeEnvironment.getQualifiers()
         val originalScale = RuntimeEnvironment.getApplication().resources.configuration.fontScale
-        RuntimeEnvironment.setQualifiers("en-w${width}dp-h873dp-mdpi")
-        RuntimeEnvironment.setFontScale(scale)
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java)
-        val activity = controller.get()
-        controller.setup()
-        activity.window.setLayout(width, 873)
-        val theme = ZfmTheme.resolve(activity, dark = dark)
-        val scene = Scene(activity, theme, rtl, predecessor)
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-            addView(scene.input, LinearLayout.LayoutParams(-1, -2))
-        }
-        activity.setContentView(root)
+        val applicationInfo = RuntimeEnvironment.getApplication().applicationInfo
+        val originalFlags = applicationInfo.flags
         try {
-            controller.visible().windowFocusChanged(true)
-            shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
-            place(root, width)
-            val decor = activity.window.decorView
-            val viewport = Rect().also(decor::getWindowVisibleDisplayFrame)
-            println("SEARCH_HOST_WINDOW width=$width viewport=$viewport decor=${decor.width}")
-            assertTrue("Configured window must cover the measured control", viewport.width() >= width)
-            assertTrue("The actual decor must also cover the measured control", decor.width >= width)
-            assertTrue(scene.editor.isAttachedToWindow && scene.editor.hasWindowFocus())
-            check(scene, root)
+            // ZFM's real manifest opts in; the library's unit-test manifest does not.
+            applicationInfo.flags = originalFlags or ApplicationInfo.FLAG_SUPPORTS_RTL
+            RuntimeEnvironment.setQualifiers("en-${if (rtl) "ldrtl" else "ldltr"}-w${width}dp-h873dp-mdpi")
+            RuntimeEnvironment.setFontScale(scale)
+            val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+            var ownedScene: Scene? = null
+            try {
+                val activity = controller.get()
+                // Match the production window contract without introducing an AppCompat dependency.
+                activity.setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+                controller.setup()
+                assertTrue(activity.applicationInfo.flags and ApplicationInfo.FLAG_SUPPORTS_RTL != 0)
+                assertFalse(activity.window.hasFeature(android.view.Window.FEATURE_ACTION_BAR))
+                assertFalse(activity.window.hasFeature(android.view.Window.FEATURE_CUSTOM_TITLE))
+                activity.window.setLayout(width, 873)
+                val theme = ZfmTheme.resolve(activity, dark = dark)
+                val scene = Scene(activity, theme, rtl, predecessor).also { ownedScene = it }
+                val root = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                    addView(scene.input, LinearLayout.LayoutParams(-1, -2))
+                }
+                activity.setContentView(root)
+                controller.visible().windowFocusChanged(true)
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
+                place(root, width)
+                val decor = activity.window.decorView
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                val viewport = Rect().also(decor::getWindowVisibleDisplayFrame)
+                println("SEARCH_HOST_WINDOW width=$width viewport=$viewport decor=${decor.width} " +
+                    "content=${bounds(root, content)} root=${bounds(root, root)} " +
+                    "rtlFlag=${activity.applicationInfo.flags and ApplicationInfo.FLAG_SUPPORTS_RTL} " +
+                    "rootDirection=${root.layoutDirection} editorDirection=${scene.editor.layoutDirection}")
+                assertTrue("Configured window must cover the measured control", viewport.width() >= width)
+                assertTrue("The actual decor must also cover the measured control", decor.width >= width)
+                assertTrue(scene.editor.isAttachedToWindow && scene.editor.hasWindowFocus())
+                check(scene, root)
+            } finally {
+                try { ownedScene?.dispose() }
+                finally { controller.pause().stop().destroy() }
+            }
         } finally {
-            scene.dispose()
-            controller.pause().stop().destroy()
-            RuntimeEnvironment.setQualifiers(originalQualifiers)
-            RuntimeEnvironment.setFontScale(originalScale)
+            try { RuntimeEnvironment.setQualifiers(originalQualifiers) }
+            finally {
+                try { RuntimeEnvironment.setFontScale(originalScale) }
+                finally { applicationInfo.flags = originalFlags }
+            }
         }
+    }
+
+    private fun screenBounds(view: View): Rect {
+        val location = IntArray(2).also(view::getLocationOnScreen)
+        return Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
     }
 
     private fun tap(root: ViewGroup, target: View): List<Boolean> {
