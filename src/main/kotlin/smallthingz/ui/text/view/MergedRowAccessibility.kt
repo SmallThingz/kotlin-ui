@@ -70,6 +70,8 @@ internal data class NativeMergedRowAccessibilitySnapshot(
     val rolePresent: Boolean,
     val stateDescription: CharSequence?,
     val readOnlyScreenReaderFocusable: Boolean,
+    /** Explicit View subtree suppression, distinct from source semantic hiding. */
+    val hiddenByViewHierarchy: Boolean = false,
 )
 
 /**
@@ -191,6 +193,17 @@ class MergedRowAccessibility(
     }
 
     private fun snapshot(): NativeMergedRowAccessibilitySnapshot {
+        val current = sourceSnapshot()
+        // NO only removes a wrapper's own node. NO_HIDE_DESCENDANTS suppresses its entire
+        // subtree, including a source provider that still reports retained geometry as present.
+        return if (hasHiddenAccessibilityAncestor(host)) current.copy(
+            present = false, hidden = true, visibleToUser = false,
+            orderedChildren = emptyList(), clickable = false, longClickable = false,
+            hiddenByViewHierarchy = true,
+        ) else current
+    }
+
+    private fun sourceSnapshot(): NativeMergedRowAccessibilitySnapshot {
         val state = sourceState()
         val nativeExposure = standaloneExposure
         if (!sourceGeometryWasBound && nativeExposure != null) {
@@ -292,7 +305,10 @@ class MergedRowAccessibility(
         info.movementGranularities = 0
         val actions = info.actionList
         for (index in actions.size - 1 downTo 0) info.removeAction(actions[index])
-        addAccessibilityFocusAction(info, host.isAccessibilityFocused)
+        if (!current.hiddenByViewHierarchy || host.isAccessibilityFocused)
+            addAccessibilityFocusAction(info, host.isAccessibilityFocused)
+        if (current.hiddenByViewHierarchy && host.isFocused)
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_FOCUS)
         if (info.isFocusable) info.addAction(if (info.isFocused)
             AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_FOCUS
             else AccessibilityNodeInfo.AccessibilityAction.ACTION_FOCUS)
@@ -393,7 +409,8 @@ class MergedRowAccessibility(
             info.drawingOrder = current.originalChildCount
             val actions = info.actionList
             for (index in actions.size - 1 downTo 0) info.removeAction(actions[index])
-            addAccessibilityFocusAction(info, isAccessibilityFocused)
+            if (!current.hiddenByViewHierarchy || isAccessibilityFocused)
+                addAccessibilityFocusAction(info, isAccessibilityFocused)
         }
 
         override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
@@ -419,6 +436,16 @@ class MergedRowAccessibility(
     }
 
     private companion object {
+        fun hasHiddenAccessibilityAncestor(view: View): Boolean {
+            var current: View? = view
+            while (current != null) {
+                if (current.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+                    return true
+                current = current.parent as? View
+            }
+            return false
+        }
+
         fun hasTransparentAncestor(view: View): Boolean {
             var current: View? = view
             while (current != null) {
