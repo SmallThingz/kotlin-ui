@@ -15,6 +15,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.util.ReflectionHelpers
@@ -23,6 +24,7 @@ import smallthingz.ui.reverb.ReverbMainLayout
 /** Actual attached Views and public animator seeking; no plugin, policy or simulated pixels. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w360dp-h640dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class InjectMainSettingsMotionHostTest {
     @Test fun retainedLayersUseExactSharedPlacementWithoutOwningAdmission() = fixture { f ->
@@ -239,6 +241,15 @@ class InjectMainSettingsMotionHostTest {
             layout(viewport, 600)
             setScale(1f)
             motion = InjectMainSettingsMotion(viewport, home, settings)
+            // Match the real-view app host fixture and diagnose every animation admission input.
+            // Attachment/focus alone do not establish a laid-out, shown, visible viewport.
+            assertTrue("Fixture animations enabled", ValueAnimator.areAnimatorsEnabled())
+            assertTrue("Fixture viewport attached", viewport.isAttachedToWindow)
+            assertTrue("Fixture viewport laid out", viewport.isLaidOut)
+            assertEquals("Fixture viewport width", 360, viewport.width)
+            assertEquals("Fixture viewport height", 600, viewport.height)
+            assertTrue("Fixture viewport shown through ancestors", viewport.isShown)
+            assertEquals("Fixture window visible", View.VISIBLE, viewport.windowVisibility)
             block(Fixture(viewport, home, settings, motion))
         } finally {
             motion?.close()
