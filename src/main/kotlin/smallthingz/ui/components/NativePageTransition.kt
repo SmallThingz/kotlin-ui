@@ -21,8 +21,8 @@ import android.widget.FrameLayout
 
 /** Retained Android scenes use Reverb Main's 220ms panel timing and vertical reveal direction. */
 object NativePageTransition {
-    private const val DURATION_MILLIS = 220L
-    private fun panelInterpolator() = PathInterpolator(.4f, 0f, .2f, 1f)
+    internal const val DURATION_MILLIS = 220L
+    internal fun panelInterpolator() = PathInterpolator(.4f, 0f, .2f, 1f)
 
     /**
      * Complete window-content input owner, including toolbars outside a page's animation viewport.
