@@ -46,8 +46,7 @@ open class GalleryHealControlsLayout(context: Context) : LinearLayout(context) {
             pendingDecisionPlacement = null
             val group = decisionWithSpareSpace()
             if (group != null && fullyFitsScrollViewport()) {
-                placeReadyGuidance(group)
-                group.extendDecisionTo(height - paddingBottom)
+                placeReadyDecision(group)
             }
         }
     }
@@ -68,21 +67,27 @@ open class GalleryHealControlsLayout(context: Context) : LinearLayout(context) {
         return if (lastVisible != null && getChildAt(lastVisible) === group) group else null
     }
 
-    private fun placeReadyGuidance(group: GalleryHealDecisionGroup) {
-        val guidance = reservedReadyGuidance ?: return
-        if (guidance.parent !== this || guidance.visibility != View.VISIBLE) return
-        val guidanceIndex = indexOfChild(guidance)
-        val groupIndex = indexOfChild(group)
-        if (guidanceIndex >= groupIndex) return
-        // Never move guidance past progress, a warning or another retained flow item.
-        if ((guidanceIndex + 1 until groupIndex).any { getChildAt(it).visibility != View.GONE }) return
-        val gap = maxOf(group.top - guidance.bottom,
+    private fun placeReadyDecision(group: GalleryHealDecisionGroup) {
+        val guidance = reservedReadyGuidance?.takeIf {
+            val guidanceIndex = indexOfChild(it)
+            val groupIndex = indexOfChild(group)
+            it.parent === this && it.visibility == View.VISIBLE && guidanceIndex < groupIndex &&
+                // Never move guidance past progress, a warning or another retained flow item.
+                (guidanceIndex + 1 until groupIndex).none { index -> getChildAt(index).visibility != View.GONE }
+        }
+        val gap = if (guidance == null) 0 else maxOf(group.top - guidance.bottom,
             (GalleryDesign.appearance.modals.sheet.actionsGapDp *
                 resources.displayMetrics.density).roundToInt().coerceAtLeast(0))
-        val anchoredGroupTop = height - paddingBottom - group.height
-        val displacement = anchoredGroupTop - gap - guidance.bottom
-        // Spend spare space only. super.onLayout restores natural positions every time.
-        if (displacement > 0) guidance.offsetTopAndBottom(displacement)
+        // The row gap must not consume guidance clearance or move existing content upward.
+        val minimumTop = if (guidance == null) group.top else maxOf(group.top, guidance.bottom + gap)
+        val reservedBottom = height - paddingBottom
+        val anchoredGroupTop = group.reservedTop(reservedBottom, minimumTop)
+        if (guidance != null) {
+            val displacement = anchoredGroupTop - gap - guidance.bottom
+            if (displacement > 0) guidance.offsetTopAndBottom(displacement)
+        }
+        // Both positions use the same plan computed before any guidance displacement.
+        group.extendDecisionTo(reservedBottom, minimumTop)
     }
 
     private fun fullyFitsScrollViewport(): Boolean {

@@ -182,22 +182,47 @@ class GalleryHealDecisionRow(context: Context, private val cancelAction: Button,
 }
 
 /** Comparison precedes the decision row; both retained rows keep their exact width/height rules. */
-class GalleryHealDecisionGroup(context: Context, comparisonRow: View, decisionRow: View) : LinearLayout(context) {
+class GalleryHealDecisionGroup(context: Context, private val comparisonRow: View,
+    private val decisionRow: View) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        // No extra padding, margins or minimum: the sum of the old rows stays unchanged
-        // in Selecting, Working and Preview, including wrapped/large-text labels.
+        // No extra padding, margins or minimum: natural measurement of the old rows stays
+        // unchanged in Selecting, Working and Preview, including wrapped/large-text labels.
         addView(comparisonRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(decisionRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
-    /** Move the intact natural-height group within already reserved parent space.
-     * The parent's next ordinary layout restores natural placement before re-evaluating
-     * fit; neither panel measurement nor the spacing between these rows changes.
-     */
-    internal fun extendDecisionTo(reservedBottom: Int) {
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        // Only extendDecisionTo gives this group extra laid-out height. Ordinary parent
+        // layout uses measuredHeight again, so no gap survives a return to natural flow.
+        val extra = (height - measuredHeight).coerceAtLeast(0)
+        if (extra > 0) decisionRow.offsetTopAndBottom(extra)
+    }
+
+    private fun reservedRowGap(reservedBottom: Int): Int {
         val spare = reservedBottom - bottom
-        if (spare > 0) offsetTopAndBottom(spare)
+        if (spare <= 0 || childCount != 2 || getChildAt(0) !== comparisonRow || getChildAt(1) !== decisionRow ||
+            comparisonRow.visibility != VISIBLE || decisionRow.visibility != VISIBLE) return 0
+        val gap = (GalleryDesign.appearance.modals.sheet.actionsGapDp *
+            resources.displayMetrics.density).roundToInt().coerceAtLeast(0)
+        val extra = (gap - (decisionRow.top - comparisonRow.bottom)).coerceAtLeast(0)
+        return if (extra <= spare) extra else 0
+    }
+
+    /** Planned top includes only a complete action gap that fits existing reserved slack. */
+    internal fun reservedTop(reservedBottom: Int, minimumTop: Int = top): Int {
+        val anchored = top + (reservedBottom - bottom).coerceAtLeast(0)
+        val expanded = anchored - reservedRowGap(reservedBottom)
+        return if (expanded >= minimumTop) expanded else anchored
+    }
+
+    /** Keep the decision's old bottom anchor, spending spare space above it on row clearance.
+     * Actual group bounds include both rows; measured panel/photo allocation stays unchanged.
+     */
+    internal fun extendDecisionTo(reservedBottom: Int, minimumTop: Int = top) {
+        val spare = reservedBottom - bottom
+        if (spare > 0) layout(left, reservedTop(reservedBottom, minimumTop), right, reservedBottom)
     }
 }

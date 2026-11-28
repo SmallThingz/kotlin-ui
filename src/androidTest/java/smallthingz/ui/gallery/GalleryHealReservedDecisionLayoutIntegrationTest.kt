@@ -233,7 +233,13 @@ class GalleryHealReservedDecisionLayoutIntegrationTest {
                     assertEquals(guidance, f.bounds(f.guidance))
                     assertTrue(f.bounds(f.guidance).bottom <= f.bounds(f.warning).top)
                     val warningDelta = reserved - f.panel.paddingBottom - warningDecision.bottom
-                    assertEquals(Rect(warningComparison).apply { offset(0, warningDelta) }, f.bounds(f.before))
+                    val missingWarningGap = (f.actionGap - (warningDecision.top - warningComparison.bottom)).coerceAtLeast(0)
+                    val warningExtra = if (warningDelta >= missingWarningGap) missingWarningGap else 0
+                    assertEquals(Rect(warningComparison).apply { offset(0, warningDelta - warningExtra) }, f.bounds(f.before))
+                    assertEquals(Rect(warningDecision).apply { offset(0, warningDelta) }, f.bounds(f.decisions))
+                    assertEquals(f.group.measuredHeight + warningExtra, f.group.height)
+                    assertTrue(f.bounds(f.group).contains(f.bounds(f.before)))
+                    assertTrue(f.bounds(f.group).contains(f.bounds(f.decisions)))
                     f.warning.visibility = View.GONE
                     // Force a layout at a nonzero scroll offset to validate framework frames.
                     // This does not prove or require scroll-only re-anchoring.
@@ -304,6 +310,84 @@ class GalleryHealReservedDecisionLayoutIntegrationTest {
             }
         }
 
+    @Test fun readyRowGapUsesOnlyCompleteReservedSlackAndRestoresNaturalBounds() = onMain {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        for (font in listOf(1f, 2f)) for (rtl in listOf(false, true)) {
+            val context = ContextThemeWrapper(target, android.R.style.Theme_Material_NoActionBar).apply {
+                applyOverrideConfiguration(Configuration(target.resources.configuration).apply {
+                    fontScale = font
+                    setLayoutDirection(if (rtl) Locale.forLanguageTag("ar") else Locale.US)
+                })
+            }
+            val f = Fixture(context, rtl)
+            try {
+                f.viewportHeight = f.dp(1000)
+                // Already reserved guidance clearance is not available to spend a second time.
+                (f.guidance.layoutParams as LinearLayout.LayoutParams).bottomMargin = f.actionGap
+                f.ready(false)
+                val naturalHeight = f.panel.measuredHeight
+                val comparison = f.bounds(f.before)
+                val decision = f.bounds(f.decisions)
+                val group = f.bounds(f.group)
+                val targets = listOf(f.before, f.discard, f.apply).map { it.width to it.height }
+                assertEquals(0, decision.top - comparison.bottom)
+                assertTrue(f.actionGap > 1)
+                assertTrue(f.discard.requestFocus())
+                // Full gap, insufficient slack, exact fit, no slack, full gap again: no sticky expansion.
+                for (slack in listOf(f.actionGap + f.dp(17), f.actionGap - 1, f.actionGap, 0, f.actionGap + 1)) {
+                    f.panel.reservation = naturalHeight + slack
+                    f.ready(true)
+                    val extra = if (slack >= f.actionGap) f.actionGap else 0
+                    assertEquals(naturalHeight + slack, f.panel.measuredHeight)
+                    assertEquals(group.height(), f.group.measuredHeight)
+                    assertEquals(group.height() + extra, f.group.height)
+                    assertEquals(Rect(comparison).apply { offset(0, slack - extra) }, f.bounds(f.before))
+                    assertEquals(Rect(decision).apply { offset(0, slack) }, f.bounds(f.decisions))
+                    assertEquals(extra, f.bounds(f.decisions).top - f.bounds(f.before).bottom)
+                    assertEquals(targets, listOf(f.before, f.discard, f.apply).map { it.width to it.height })
+                    assertTrue(f.bounds(f.group).contains(f.bounds(f.before)))
+                    assertTrue(f.bounds(f.group).contains(f.bounds(f.apply)))
+                    assertTrue(f.panel.clipChildren && f.group.clipChildren)
+                    assertSame(f.discard, f.panel.findFocus())
+                    f.assertDecisionSlots()
+                    // Route through the expanded parent, including its area beyond measuredHeight.
+                    val hit = f.bounds(f.apply).apply { offset(-f.group.left, -f.group.top) }
+                    val seen = mutableListOf<Int>()
+                    f.apply.setOnTouchListener { recipient, event ->
+                        assertSame(f.apply, recipient); seen += event.actionMasked; true
+                    }
+                    val time = SystemClock.uptimeMillis()
+                    try {
+                        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                            val event = MotionEvent.obtain(time, time, action, hit.exactCenterX(), hit.bottom - 1f, 0)
+                            try { assertTrue(f.group.dispatchTouchEvent(event)) } finally { event.recycle() }
+                        }
+                        assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), seen)
+                    } finally { f.apply.setOnTouchListener(null) }
+                    f.ready(false)
+                    assertEquals(group, f.bounds(f.group))
+                    assertEquals(comparison, f.bounds(f.before))
+                    assertEquals(decision, f.bounds(f.decisions))
+                    assertEquals(f.group.measuredHeight, f.group.height)
+                    assertEquals(0, f.clicks)
+                }
+                // With no natural guidance gap, one gap's slack belongs to guidance first.
+                (f.guidance.layoutParams as LinearLayout.LayoutParams).bottomMargin = 0
+                f.panel.reservation = 0
+                f.ready(false)
+                val tightHeight = f.panel.measuredHeight
+                val tightComparison = f.bounds(f.before)
+                val tightDecision = f.bounds(f.decisions)
+                f.panel.reservation = tightHeight + f.actionGap
+                f.ready(true)
+                assertEquals(f.group.measuredHeight, f.group.height)
+                assertEquals(Rect(tightComparison).apply { offset(0, f.actionGap) }, f.bounds(f.before))
+                assertEquals(Rect(tightDecision).apply { offset(0, f.actionGap) }, f.bounds(f.decisions))
+                assertEquals(f.actionGap, f.bounds(f.before).top - f.bounds(f.guidance).bottom)
+            } finally { f.panel.clearFocus(); f.scroll.removeAllViews() }
+        }
+    }
+
     @Test fun readyDecisionAnchorsAfterViewportResizeClampsScrollOffset() =
         onMain {
             val target = InstrumentationRegistry.getInstrumentation().targetContext
@@ -365,6 +449,8 @@ class GalleryHealReservedDecisionLayoutIntegrationTest {
 
     private class Fixture(val context: Context, rtl: Boolean, trailingHeightDp: Int = 600) {
         fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
+        val actionGap get() = (GalleryDesign.appearance.modals.sheet.actionsGapDp *
+            context.resources.displayMetrics.density).roundToInt().coerceAtLeast(0)
         var clicks = 0
         var width = dp(640)
         var viewportHeight = dp(600)
@@ -455,15 +541,20 @@ class GalleryHealReservedDecisionLayoutIntegrationTest {
         fun assertAnchoredGroup(comparison: Rect, decision: Rect, reserved: Int) {
             val delta = reserved - panel.paddingBottom - decision.bottom
             assertTrue("The fixture must exercise positive reserved slack", delta > 0)
-            val expectedComparison = Rect(comparison).apply { offset(0, delta) }
+            val naturalGap = decision.top - comparison.bottom
+            val missingGap = (actionGap - naturalGap).coerceAtLeast(0)
+            val extra = if (delta >= missingGap) missingGap else 0
+            val expectedComparison = Rect(comparison).apply { offset(0, delta - extra) }
             val expectedDecision = Rect(decision).apply { offset(0, delta) }
-            assertEquals("Comparison and decisions move together", expectedComparison, bounds(before))
+            assertEquals("Comparison spends only reserved slack on clearance", expectedComparison, bounds(before))
             assertEquals("Decision slots retain their bottom anchor and dimensions", expectedDecision, bounds(decisions))
-            assertEquals("No stretched container or internal spacer", group.measuredHeight, group.height)
-            assertEquals("Natural row spacing is retained", decision.top - comparison.bottom,
+            assertEquals("Actual group bounds include only the admitted gap", group.measuredHeight + extra, group.height)
+            assertEquals("Complete action gap or unchanged natural spacing", naturalGap + extra,
                 bounds(decisions).top - bounds(before).bottom)
+            assertTrue(bounds(group).contains(bounds(before)))
+            assertTrue(bounds(group).contains(bounds(decisions)))
             assertEquals("Guidance belongs immediately above comparison, without moving its slots",
-                dp(6), bounds(before).top - bounds(guidance).bottom)
+                actionGap, bounds(before).top - bounds(guidance).bottom)
             assertTrue(panel.indexOfChild(guidance) < panel.indexOfChild(group))
             assertEquals(reserved, panel.measuredHeight)
         }
