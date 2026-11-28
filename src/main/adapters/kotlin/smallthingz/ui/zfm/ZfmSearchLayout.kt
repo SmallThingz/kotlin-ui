@@ -18,7 +18,8 @@ import kotlin.math.roundToInt
  * Stable width budget for the bottom query row.
  *
  * [preferredEditorWidth] includes the editor's own padding and cursor. [inputWidth] includes
- * the close control, reserved primary-action slots and container padding. Result status and
+ * the close control and container padding. Primary-action slots sit inside the editor
+ * silhouette, with their width reserved in its logical end padding. Result status and
  * secondary actions always occupy a separate row above it; both legacy fit flags stay false.
  * No text, selection, focus or native horizontal scrolling is changed by this calculation.
  */
@@ -33,7 +34,8 @@ data class ZfmSearchLayout(
         /**
          * All dimensions are nonnegative physical pixels.
          * [availableWidth] excludes the outer chrome's padding, but includes [inputPaddingWidth].
-         * [actionsWidth] reserves every supplied primary-action slot, including a hidden Clear.
+         * [actionsWidth] reserves internal end padding for every supplied primary-action slot,
+         * including a hidden Clear. [preferredEditorWidth] includes that action area.
          * [minimumEditorWidth] admits horizontal scrolling of the row in exceptionally narrow
          * windows; [contentWidth] can exceed [inputWidth], which stays within the viewport.
          * Query/hint, editor padding/cursor and status arguments cannot change this budget.
@@ -59,8 +61,8 @@ data class ZfmSearchLayout(
                 actionsWidth >= 0 && inputPaddingWidth >= 0 && minimumEditorWidth >= 0 &&
                 statusWidth >= 0) { "Search layout dimensions must be nonnegative" }
 
-            val fixedWidth = inputPaddingWidth.toLong() + closeWidth + actionsWidth
-            val contentWidth = maxOf(availableWidth.toLong(), fixedWidth + minimumEditorWidth)
+            val fixedWidth = inputPaddingWidth.toLong() + closeWidth
+            val contentWidth = maxOf(availableWidth.toLong(), fixedWidth + actionsWidth + minimumEditorWidth)
                 .coerceAtMost(Int.MAX_VALUE.toLong())
             val editorWidth = (contentWidth - fixedWidth).coerceAtLeast(0)
             return ZfmSearchLayout(
@@ -75,10 +77,11 @@ data class ZfmSearchLayout(
 }
 
 /**
- * Retained query row: Close, editor, primary actions (normally Clear only). Put secondary
- * actions in [ZfmSearchChrome.trailingStatusAction]. Hidden primary actions keep their slots
- * so the first typed character does not resize the editor. Layout never changes its parent,
- * text, selection, focus or scroll offset. The caller owns callbacks and query state.
+ * Retained query row: Close and one continuous editor surface with internal primary actions
+ * (normally Clear only). Put secondary actions in [ZfmSearchChrome.trailingStatusAction].
+ * Hidden primary actions keep their logical end padding so the first typed character does not
+ * resize the editor or move the text. Layout never changes its parent, text, selection, focus
+ * or scroll offset. The caller owns callbacks and query state.
  */
 class ZfmSearchInput(
     context: Context,
@@ -88,20 +91,23 @@ class ZfmSearchInput(
     actions: List<View>,
 ) : LinearLayout(context) {
     private var theme = theme
-    private val editorRow = LinearLayout(context).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        close?.let { addView(it, LayoutParams(0, 0)) }
-        addView(editor, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-    }
     private val actionRow = LinearLayout(context).apply {
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
         actions.forEach { addView(it, LayoutParams(0, 0)) }
     }
+    // The native editor paints the complete compact field. Existing text-button actions
+    // retain their own input, semantics and transparent recipe above its reserved end area.
+    private val fieldHost = FrameLayout(context).apply {
+        addView(editor, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(actionRow, FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+            Gravity.END or Gravity.CENTER_VERTICAL))
+    }
     private val contentRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
+        isBaselineAligned = false
         gravity = Gravity.CENTER_VERTICAL
-        addView(editorRow, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        addView(actionRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        close?.let { addView(it, LayoutParams(0, 0)) }
+        addView(fieldHost, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     }
     private val inputScroll = HorizontalScrollView(context).apply {
         isFocusable = false
@@ -116,7 +122,6 @@ class ZfmSearchInput(
 
     fun bindTheme(theme: ZfmTheme) {
         this.theme = theme
-        theme.appearance.compactField.bind(editor, theme.colors)
         applyGeometry()
         requestLayout()
     }
@@ -128,6 +133,11 @@ class ZfmSearchInput(
         val inset = dp(toolbar.centeredPaddingDp)
         setPaddingRelative(dp(toolbar.centeredTitleStartDp), inset, inset, inset)
         val target = dp(toolbar.action.minimumTargetDp)
+        val field = theme.appearance.compactField.style
+        editor.bindAppearance(theme.colors.pageControls, field.copy(
+            endPaddingDp = (field.endPaddingDp ?: field.horizontalPaddingDp) +
+                toolbar.action.minimumTargetDp * actionRow.childCount,
+        ))
         close?.layoutParams?.apply { width = target; height = target }
         for (index in 0 until actionRow.childCount) {
             actionRow.getChildAt(index).layoutParams.apply { width = target; height = target }
@@ -154,14 +164,8 @@ class ZfmSearchInput(
             actionsWidth = actionsWidth, inputPaddingWidth = paddingLeft + paddingRight,
             minimumEditorWidth = dp(theme.appearance.toolbars.action.minimumTargetDp),
         ) else null
-        (editorRow.layoutParams as LayoutParams).apply {
-            width = if (bounded) 0 else LayoutParams.WRAP_CONTENT
-            weight = if (bounded) 1f else 0f
-        }
-        (editor.layoutParams as LayoutParams).apply {
-            width = layout?.preferredEditorWidth ?: LayoutParams.WRAP_CONTENT
-            weight = 0f
-        }
+        fieldHost.layoutParams.width = layout?.preferredEditorWidth ?: LayoutParams.WRAP_CONTENT
+        (fieldHost.layoutParams as LayoutParams).weight = 0f
         actionRow.visibility = if (actionsWidth == 0) GONE else VISIBLE
         actionRow.layoutParams.width = actionsWidth
         contentRow.layoutParams.width = layout?.let {

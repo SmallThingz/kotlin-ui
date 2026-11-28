@@ -79,7 +79,7 @@ class ZfmSearchLayoutIntegrationTest {
                             s.chrome.bind(true, s.status.text.toString(), s.status)
                             measure(s.chrome, width)
                             assertEquals(width, s.input.width)
-                            assertEquals(width - 112, s.editor.width)
+                            assertEquals(width - 64, s.editor.width)
                             assertEquals(48, s.close.width)
                             assertEquals(48, s.options.width)
                             assertTrue(s.chrome.getChildAt(0).bottom <= s.chrome.getChildAt(1).top)
@@ -87,12 +87,15 @@ class ZfmSearchLayoutIntegrationTest {
                                 val editor = bounds(s, s.editor)
                                 val closeBounds = bounds(s, s.close)
                                 val clearBounds = bounds(s, s.clear)
+                                assertTrue("Clear stays inside the continuous field", editor.contains(clearBounds))
                                 if (rtl) {
                                     assertTrue(closeBounds.left >= editor.right)
-                                    assertTrue(clearBounds.right <= editor.left)
+                                    assertEquals(editor.left, clearBounds.left)
+                                    assertTrue(clearBounds.right <= editor.left + s.editor.paddingLeft)
                                 } else {
                                     assertTrue(closeBounds.right <= editor.left)
-                                    assertTrue(clearBounds.left >= editor.right)
+                                    assertEquals(editor.right, clearBounds.right)
+                                    assertTrue(clearBounds.left >= editor.right - s.editor.paddingRight)
                                 }
                                 assertEquals(clearBounds.left, bounds(s, s.options).left)
                             }
@@ -131,7 +134,7 @@ class ZfmSearchLayoutIntegrationTest {
         val s = scene()
         measure(s.input, 80, View.MeasureSpec.AT_MOST)
         assertEquals(80, s.input.width)
-        assertEquals(48, s.editor.width)
+        assertEquals(96, s.editor.width)
         assertEquals(48, s.close.width)
         assertEquals(48, s.clear.width)
         val scroll = s.input.getChildAt(0) as HorizontalScrollView

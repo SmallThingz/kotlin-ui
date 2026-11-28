@@ -15,9 +15,9 @@ class ZfmSearchLayoutTest {
         allowInlineStatus = inline,
     )
 
-    @Test fun phoneQueryUsesAllSpaceAfterCloseAndReservedClear() {
+    @Test fun phoneFieldIncludesItsReservedClearAreaAfterClose() {
         val result = layout()
-        assertEquals(248, result.preferredEditorWidth)
+        assertEquals(296, result.preferredEditorWidth)
         assertEquals(360, result.inputWidth)
         assertFalse(result.stackActions)
         assertFalse(result.inlineStatus)
@@ -29,7 +29,7 @@ class ZfmSearchLayoutTest {
             assertEquals(empty, layout(query = query))
         }
         assertEquals(empty, layout(query = 0, hint = 10000))
-        // The view reserves Clear even while GONE (covered by view measurement tests).
+        // Clear keeps its internal padding even while GONE.
         assertEquals(empty, layout(query = 0, hint = 0))
     }
 
@@ -54,7 +54,7 @@ class ZfmSearchLayoutTest {
     @Test fun resizingOnlyChangesAvailableEditorSpace() {
         for (width in listOf(112, 113, 320, 360, 600)) {
             val result = layout(width = width)
-            assertEquals(width - 112, result.preferredEditorWidth)
+            assertEquals(width - 64, result.preferredEditorWidth)
             assertEquals(width, result.inputWidth)
             assertFalse(result.stackActions)
             assertFalse(result.inlineStatus)
@@ -65,7 +65,7 @@ class ZfmSearchLayoutTest {
     @Test fun zeroAndUndersizedWindowsNeverProduceNegativeBudgets() {
         for (width in listOf(0, 32, 111)) {
             val result = layout(width = width)
-            assertEquals(0, result.preferredEditorWidth)
+            assertEquals(48, result.preferredEditorWidth)
             assertEquals(width, result.inputWidth)
             assertFalse(result.stackActions)
             assertFalse(result.inlineStatus)
@@ -78,7 +78,7 @@ class ZfmSearchLayoutTest {
                 inputPaddingWidth = 16, minimumEditorWidth = 48)
             assertEquals(width, result.inputWidth)
             assertEquals(maxOf(width, 160), result.contentWidth)
-            assertEquals(maxOf(width - 112, 48), result.preferredEditorWidth)
+            assertEquals(maxOf(width - 64, 96), result.preferredEditorWidth)
             assertFalse(result.stackActions)
             assertFalse(result.inlineStatus)
         }
