@@ -120,6 +120,7 @@ class MergedRowAncestorAccessibilityHostTest {
             "clearReturned=$clearedInputFocus afterClear=${f.leaf.isFocused}")
         if (inputFocusedBeforeClear) assertTrue(clearedInputFocus)
         assertFalse(f.leaf.isFocused)
+        assertTrue("Cleared input focus returns to the owning root", f.root.isFocused)
         assertEquals(0, f.clicks)
 
         f.page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -192,7 +193,7 @@ class MergedRowAncestorAccessibilityHostTest {
 
     private fun children(view: ViewGroup) = ArrayList<View>().also(view::addChildrenForAccessibility)
 
-    private class Fixture(val page: FrameLayout, val wrapper: FrameLayout,
+    private class Fixture(val root: FrameLayout, val page: FrameLayout, val wrapper: FrameLayout,
         val action: NativeTopBarAction) {
         val leaf = action.accessibilityAction as ViewGroup
         var clicks = 0
@@ -209,7 +210,12 @@ class MergedRowAncestorAccessibilityHostTest {
         shadowOf(manager).setTouchExplorationEnabled(true)
         var lease: AutoCloseable? = null
         try {
-            val root = FrameLayout(context)
+            val root = FrameLayout(context).apply {
+                // View.clearFocus requests root focus in non-touch mode. Give it a real
+                // destination instead of automatically selecting the only focusable leaf again.
+                isFocusableInTouchMode = true
+                descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+            }
             val page = FrameLayout(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES }
             val wrapper = FrameLayout(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
             val action = NativeTopBarAction(context, 1f, { root }, "Settings",
@@ -217,7 +223,7 @@ class MergedRowAncestorAccessibilityHostTest {
             root.addView(page, FrameLayout.LayoutParams(-1, -1))
             page.addView(wrapper, FrameLayout.LayoutParams(-1, -1))
             wrapper.addView(action, FrameLayout.LayoutParams(48, 48))
-            val f = Fixture(page, wrapper, action)
+            val f = Fixture(root, page, wrapper, action)
             action.bindAction(1f, true, Color.BLACK, Color.BLACK) { f.clicks++ }
             context.setContentView(root)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
