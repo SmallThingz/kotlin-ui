@@ -91,6 +91,8 @@ class ZfmSearchInput(
     actions: List<View>,
 ) : LinearLayout(context) {
     private var theme = theme
+    private val focusOrder = listOfNotNull(close, editor) + actions
+    private val originalForwardIds = focusOrder.associateWith { it.nextFocusForwardId }
     private val actionRow = LinearLayout(context).apply {
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
         actions.forEach { addView(it, LayoutParams(0, 0)) }
@@ -116,8 +118,31 @@ class ZfmSearchInput(
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        focusOrder.forEach { if (it.id == NO_ID) it.id = generateViewId() }
         addView(inputScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         bindTheme(theme)
+    }
+
+    override fun focusSearch(focused: View?, direction: Int): View? {
+        if (focused in focusOrder && (direction == FOCUS_FORWARD || direction == FOCUS_BACKWARD)) {
+            // Overlapping editor/action hulls have ambiguous geometric order in RTL.
+            // Express the logical row through framework links, retaining caller IDs and
+            // outward fallbacks. Framework search still owns eligibility and reverse traversal.
+            val eligible = focusOrder.filter { it.isShown && it.isEnabled && it.isFocusable }
+            for ((index, view) in focusOrder.withIndex()) {
+                // Ineligible sources must not compete as inverse (backward) predecessors.
+                if (view !in eligible) {
+                    view.nextFocusForwardId = NO_ID
+                    continue
+                }
+                val next = focusOrder.drop(index + 1).firstOrNull { it in eligible }
+                val original = originalForwardIds.getValue(view)
+                val internalTarget = focusOrder.firstOrNull { it.id == original }
+                val fallback = if (internalTarget == null || internalTarget in eligible) original else NO_ID
+                view.nextFocusForwardId = next?.id ?: fallback
+            }
+        }
+        return super.focusSearch(focused, direction)
     }
 
     fun bindTheme(theme: ZfmTheme) {

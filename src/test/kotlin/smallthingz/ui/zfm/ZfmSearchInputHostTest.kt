@@ -40,7 +40,8 @@ import smallthingz.ui.icons.MaterialRoundedIconDrawable
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ZfmSearchInputHostTest {
-    private class Scene(private val context: Context, val theme: ZfmTheme, rtl: Boolean, predecessor: Boolean = false) {
+    private class Scene(private val context: Context, val theme: ZfmTheme, rtl: Boolean,
+                        predecessor: Boolean = false, suppliedIds: Boolean = false) {
         var clears = 0
         var closes = 0
         val deliveredPointerEvents = ArrayList<String>()
@@ -48,6 +49,7 @@ class ZfmSearchInputHostTest {
             setSingleLine(true)
             hint = "Search images"
             contentDescription = "Search images"
+            if (suppliedIds) id = 0x00ef0001
         }
         private fun icon(label: String, glyph: MaterialRoundedIcon, action: () -> Unit) = theme.button(
             context, "", recipe = theme.buttons.text.copy(surface = NativeMaterialButtonStyle(
@@ -63,10 +65,17 @@ class ZfmSearchInputHostTest {
             }
             setLeadingIcon(MaterialRoundedIconDrawable(glyph, theme.density.density, theme.ink))
         }
-        val close = icon("Close search", MaterialRoundedIcon.ArrowBack) { closes++ }
+        val close = icon("Close search", MaterialRoundedIcon.ArrowBack) { closes++ }.apply {
+            if (suppliedIds) id = 0x00ef0002
+        }
         val clear = icon("Clear search", MaterialRoundedIcon.Close) {
             clears++
             editor.text?.clear()
+        }.apply { if (suppliedIds) id = 0x00ef0003 }
+        init {
+            // Candidate-only caller configuration: the original internal link must not
+            // resurrect disabled Clear. The exact predecessor control remains unmodified.
+            if (suppliedIds && !predecessor) editor.nextFocusForwardId = clear.id
         }
         // Optional render control is the exact pinned predecessor source compiled by the
         // host runner in a separate test-only package. Only its public constructor is used.
@@ -229,9 +238,10 @@ class ZfmSearchInputHostTest {
     @Test fun frameworkForwardSearchFindsVisibleClearSkipsHiddenClearAndTouchKeepsCallbacks() {
         val expectedCallbacks = ArrayList<String>()
         val observedCallbacks = ArrayList<String>()
-        for (scale in listOf(1f, 2f)) for (rtl in listOf(false, true)) attached(rtl, scale) { candidate, root ->
+        for (scale in listOf(1f, 2f)) for (rtl in listOf(false, true)) attached(rtl, scale,
+            suppliedIds = scale == 2f) { candidate, root ->
             val predecessor = if (System.getProperty("zfm.search.predecessorClass") != null)
-                Scene(candidate.editor.context, candidate.theme, rtl, predecessor = true) else null
+                Scene(candidate.editor.context, candidate.theme, rtl, predecessor = true, suppliedIds = scale == 2f) else null
             val scenes = listOfNotNull(predecessor?.let { true to it }, false to candidate)
             val nextActions = ArrayList<smallthingz.ui.components.NativeMaterialButtonView>()
             val windowToken = candidate.input.windowToken
@@ -250,9 +260,33 @@ class ZfmSearchInputHostTest {
                     place(root, 393)
                     assertSame(windowToken, scene.input.windowToken)
                     assertDirection(scene, rtl)
+                    val ids = listOf(scene.editor.id, scene.close.id, scene.clear.id)
+                    if (scale == 2f) assertEquals(listOf(0x00ef0001, 0x00ef0002, 0x00ef0003), ids)
+                    if (!before) {
+                        assertTrue(ids.none { it == View.NO_ID })
+                        assertEquals("Each logical target needs its own framework ID", 3, ids.toSet().size)
+                    }
                     assertTrue(scene.editor.requestFocusFromTouch())
+                    val cohort = "predecessor=$before font=$scale rtl=$rtl"
                     // Normal framework forward search, not a direct Clear focus assignment.
-                    assertSame(scene.clear, scene.editor.focusSearch(View.FOCUS_FORWARD))
+                    val forward = scene.editor.focusSearch(View.FOCUS_FORWARD)
+                    println("SEARCH_FOCUS $cohort ids=$ids direction=${scene.editor.layoutDirection} " +
+                        "forward=${forward?.contentDescription} clear=${bounds(root, scene.clear)}")
+                    assertSame(scene.clear, forward)
+                    assertSame("Backward traversal returns to the editor", scene.editor,
+                        scene.clear.focusSearch(View.FOCUS_BACKWARD))
+                    scene.clear.isEnabled = false
+                    assertTrue("Exercise disabled-but-still-focusable native action", scene.clear.isFocusable)
+                    assertSame("Disabled Clear must be skipped", next, scene.editor.focusSearch(View.FOCUS_FORWARD))
+                    if (!before) {
+                        assertEquals("Disabled source cannot be an inverse predecessor", View.NO_ID,
+                            scene.clear.nextFocusForwardId)
+                        assertNotEquals("Original internal link cannot restore disabled Clear", scene.clear.id,
+                            scene.editor.nextFocusForwardId)
+                    }
+                    scene.clear.isEnabled = true
+                    assertSame("Re-enabled Clear restores logical order", scene.clear,
+                        scene.editor.focusSearch(View.FOCUS_FORWARD))
                     for (visibility in listOf(View.INVISIBLE, View.GONE)) {
                         scene.clear.visibility = visibility
                         place(root, 393)
@@ -260,13 +294,17 @@ class ZfmSearchInputHostTest {
                     }
                     scene.clear.visibility = View.VISIBLE
                     place(root, 393)
+                    assertSame("Visible Clear recovers after hidden states", scene.clear,
+                        scene.editor.focusSearch(View.FOCUS_FORWARD))
+                    assertSame(scene.editor, scene.clear.focusSearch(View.FOCUS_BACKWARD))
+                    assertEquals("Traversal preserves supplied/generated IDs", ids,
+                        listOf(scene.editor.id, scene.close.id, scene.clear.id))
                     val node = checkNotNull(scene.clear.createAccessibilityNodeInfo())
                     try {
                         assertTrue(node.isClickable && node.isEnabled && node.isVisibleToUser)
                         assertEquals("Clear search", node.contentDescription)
                         assertTrue(node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
                     } finally { node.recycle() }
-                    val cohort = "predecessor=$before font=$scale rtl=$rtl"
                     println("SEARCH_TOUCH_BEFORE $cohort clear=${bounds(root, scene.clear)} " +
                         "editor=${bounds(root, scene.editor)} scrollX=${scene.editor.scrollX}")
                     val currentSlot = listOf(scene.input, scene.close, scene.clear).map(::screenBounds)
@@ -295,7 +333,8 @@ class ZfmSearchInputHostTest {
     }
 
     private fun attached(rtl: Boolean = false, scale: Float = 1f, predecessor: Boolean = false,
-                         dark: Boolean = true, width: Int = 393, check: (Scene, LinearLayout) -> Unit) {
+                         dark: Boolean = true, width: Int = 393, suppliedIds: Boolean = false,
+                         check: (Scene, LinearLayout) -> Unit) {
         val originalQualifiers = RuntimeEnvironment.getQualifiers()
         val originalScale = RuntimeEnvironment.getApplication().resources.configuration.fontScale
         val applicationInfo = RuntimeEnvironment.getApplication().applicationInfo
@@ -317,7 +356,7 @@ class ZfmSearchInputHostTest {
                 assertFalse(activity.window.hasFeature(android.view.Window.FEATURE_CUSTOM_TITLE))
                 activity.window.setLayout(width, 873)
                 val theme = ZfmTheme.resolve(activity, dark = dark)
-                val scene = Scene(activity, theme, rtl, predecessor).also { ownedScene = it }
+                val scene = Scene(activity, theme, rtl, predecessor, suppliedIds).also { ownedScene = it }
                 val root = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
