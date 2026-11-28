@@ -86,7 +86,12 @@ class NativeDetailCardMarker(
     }
 }
 
-/** A card that keeps measured labels and its trailing control at their source placements. */
+/**
+ * A card that keeps measured labels and its trailing control at their source placements.
+ * [reservedBodyText] optionally reserves the measured height of a representative body, even when
+ * the bound body is absent. It is a minimum, not a cap: longer live text can still wrap and grow.
+ * The reserve is never displayed or included in accessibility. Null retains the compact default.
+ */
 open class NativeDetailCardRow(
     context: Context,
     titleStyle: TextStyle,
@@ -100,9 +105,20 @@ open class NativeDetailCardRow(
     inputRoot: () -> View? = { null },
     private val style: NativeDetailCardStyle = NativeDetailCardStyle(),
     accessibilityRole: NativeMergedRowRole = NativeMergedRowRole.BUTTON,
+    reservedBodyText: String? = null,
 ) : NativeControlRow(context, accessibilityRole, inputRoot) {
     private val title = ParagraphView(context, titleStyle, density, resolver, 0)
     private val body = ParagraphView(context, bodyStyle, density, resolver, 0)
+    // Optional minimum body slot, measured with the same typography and available width.
+    // Keep this attached for inherited direction/font invalidation, but never paint or expose it.
+    private val bodyReserve = reservedBodyText?.takeIf { it.isNotEmpty() }?.let { text ->
+        ParagraphView(context, bodyStyle, density, resolver, 0).apply {
+            visibility = GONE
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            isScreenReaderFocusable = false
+            setText(text)
+        }
+    }
     private var paletteInitialized = false
     private var textHeight = 0
     private var rowPadding = 0
@@ -129,6 +145,7 @@ open class NativeDetailCardRow(
         body.isScreenReaderFocusable = false
         listOf(marker.view, title, body, trailing).forEach(::addView)
         addRowAccessibilityRole()
+        bodyReserve?.let(::addView)
         if (Build.VERSION.SDK_INT >= 29) isForceDarkAllowed = false
     }
 
@@ -174,7 +191,9 @@ open class NativeDetailCardRow(
         trailing.measure(cardExact(trailWidth), cardExact(trailHeight))
         title.measure(cardAtMost(textWidth), cardUnspecified())
         if (bodyVisible) body.measure(cardAtMost(textWidth), cardUnspecified())
-        textHeight = title.measuredHeight + if (bodyVisible) dp(style.bodyGapDp) + body.measuredHeight else 0
+        bodyReserve?.measure(cardAtMost(textWidth), cardUnspecified())
+        val bodyHeight = max(if (bodyVisible) body.measuredHeight else 0, bodyReserve?.measuredHeight ?: 0)
+        textHeight = title.measuredHeight + if (bodyVisible || bodyReserve != null) dp(style.bodyGapDp) + bodyHeight else 0
         val desired = rowPadding * 2 + if (stackedText) headerHeight + rowGap + textHeight
             else max(headerHeight, textHeight)
         setMeasuredDimension(resolveSize(width, widthMeasureSpec), resolveSize(desired, heightMeasureSpec))
@@ -193,6 +212,7 @@ open class NativeDetailCardRow(
         val textY = if (stackedText) rowPadding + headerHeight + rowGap else ((height - textHeight) / 2f).roundToInt()
         placeStart(title, textX, textY)
         if (bodyVisible) placeStart(body, textX, textY + title.measuredHeight + dp(style.bodyGapDp))
+        bodyReserve?.let { placeStart(it, textX, textY + title.measuredHeight + dp(style.bodyGapDp)) }
         placeStart(trailing, width - rowPadding - trailing.measuredWidth, trailingY)
         layoutRowRole()
     }

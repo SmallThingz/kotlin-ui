@@ -241,9 +241,9 @@ object NativePageTransition {
             // needlessly invalidates layout and tells its retained descendants they were hidden.
             val oldAccessibility = outgoing.importantForAccessibility
             val oldFocusability = (outgoing as? ViewGroup)?.descendantFocusability
-            outgoing.clearFocus()
             outgoing.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            outgoing.clearFocus()
             outgoing.visibility = View.VISIBLE
             container.bringChildToFront(moving)
             // The uncovered predecessor remains visual only until the destination settles.
