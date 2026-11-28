@@ -2,7 +2,6 @@ package smallthingz.ui.zfm
 
 import android.app.Application
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -43,6 +42,7 @@ class ZfmSearchInputHostTest {
     private class Scene(private val context: Context, val theme: ZfmTheme, rtl: Boolean, predecessor: Boolean = false) {
         var clears = 0
         var closes = 0
+        val deliveredPointerEvents = ArrayList<String>()
         val editor = theme.appearance.compactField.createField(context, theme.colors).apply {
             setSingleLine(true)
             hint = "Search images"
@@ -55,6 +55,11 @@ class ZfmSearchInputHostTest {
             )), foreground = theme.ink, onClick = action,
         ).apply {
             contentDescription = label
+            // Observe actual delivery without consuming input or replacing the click callback.
+            setOnTouchListener { _, event ->
+                deliveredPointerEvents.add("$label:${event.actionMasked}:${event.getToolType(0)}")
+                false
+            }
             setLeadingIcon(MaterialRoundedIconDrawable(glyph, theme.density.density, theme.ink))
         }
         val close = icon("Close search", MaterialRoundedIcon.ArrowBack) { closes++ }
@@ -76,42 +81,54 @@ class ZfmSearchInputHostTest {
         fun dispose() { close.close(); clear.close() }
     }
 
-    private fun context(scale: Float) = RuntimeEnvironment.getApplication().let { app ->
-        app.createConfigurationContext(Configuration(app.resources.configuration).apply { fontScale = scale })
-    }
     private fun place(view: View, width: Int, mode: Int = View.MeasureSpec.EXACTLY) {
         view.measure(View.MeasureSpec.makeMeasureSpec(width, mode),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         view.layout(0, 0, view.measuredWidth, view.measuredHeight)
     }
-    private fun bounds(root: ViewGroup, child: View) = Rect().also {
-        child.getDrawingRect(it) // Include the editor's own scroll before mapping its painted hull.
-        root.offsetDescendantRectToMyCoords(child, it)
+    /** Painted view hull in the actual attached window, independent of EditText.scrollX. */
+    private fun bounds(root: ViewGroup, child: View): Rect {
+        check(root.isAttachedToWindow && child.isAttachedToWindow && root.rootView === child.rootView)
+        val location = IntArray(2).also(child::getLocationInWindow)
+        return Rect(location[0], location[1], location[0] + child.width, location[1] + child.height)
     }
 
     @Test fun continuousFieldContainsClearAndPreservesGeometryAcrossQueryFontWidthAndDirection() {
-        for (scale in listOf(1f, 2f)) for (rtl in listOf(false, true)) {
-            val context = context(scale)
-            val theme = ZfmTheme.resolve(context, dark = !rtl)
-            val scene = Scene(context, theme, rtl)
+        val failures = ArrayList<String>()
+        for (width in listOf(320, 600, 393, 80)) for (scale in listOf(1f, 2f)) for (rtl in listOf(false, true))
+          attached(rtl, scale, dark = !rtl, width = width) { scene, windowRoot ->
+            val before = if (System.getProperty("zfm.search.renderDir") != null)
+                Scene(scene.editor.context, scene.theme, rtl, predecessor = true) else null
+            before?.let { windowRoot.addView(it.input, LinearLayout.LayoutParams(-1, -2)) }
             try {
-                for (width in listOf(80, 320, 393, 600)) {
-                    val root = scene.input as ViewGroup
-                    var original: List<Rect>? = null
-                    var padding = 0
-                    for ((stage, query) in listOf("empty" to "", "typed" to "zfmqa", "cleared" to "")) {
-                        scene.editor.text?.replace(0, scene.editor.length(), query)
-                        scene.clear.visibility = if (query.isEmpty()) View.INVISIBLE else View.VISIBLE
-                        place(root, width)
-                        val editor = bounds(root, scene.editor)
-                        val clear = bounds(root, scene.clear)
-                        val close = bounds(root, scene.close)
-                        assertEquals("Clear retains the common transparent action recipe", 0,
+                // Ordinary phone and wide layouts come first. Capture BOTH implementations
+                // before validation, so a boundary failure cannot suppress their originals.
+                val input = scene.input as ViewGroup
+                var original: List<Rect>? = null
+                var padding = 0
+                for ((stage, query) in listOf("empty" to "", "typed" to "zfmqa", "cleared" to "")) {
+                    for (current in listOfNotNull(scene, before)) {
+                        current.editor.text?.replace(0, current.editor.length(), query)
+                        current.clear.visibility = if (query.isEmpty()) View.INVISIBLE else View.VISIBLE
+                    }
+                    place(windowRoot, width)
+                    val tag = "font${scale.toInt()}-${if (rtl) "rtl-light" else "ltr-dark"}-${width}-$stage"
+                    if (width != 600) {
+                        render(scene.input, "after-$tag", scene.theme)
+                        before?.let { render(it.input, "before-$tag", scene.theme) }
+                    }
+                    val editor = bounds(windowRoot, scene.editor)
+                    val clear = bounds(windowRoot, scene.clear)
+                    val close = bounds(windowRoot, scene.close)
+                    val geometry = listOf(editor, clear, close)
+                    if (original == null) { original = geometry; padding = scene.editor.paddingEnd }
+                    val context = "$tag editor=$editor clear=$clear close=$close scrollX=${scene.editor.scrollX}"
+                    try {
+                        assertEquals("Clear retains its transparent recipe: $context", 0,
                             android.graphics.Color.alpha(scene.clear.sampledContainerColor))
-                        assertTrue("Clear belongs inside the complete field: font=$scale rtl=$rtl width=$width " +
-                            "stage=$stage editor=$editor clear=$clear scrollX=${scene.editor.scrollX}", editor.contains(clear))
+                        assertTrue("Clear belongs inside the complete field: $context", editor.contains(clear))
                         assertEquals(48, clear.width()); assertEquals(48, clear.height())
-                        assertFalse("Close remains a separate target", Rect.intersects(close, editor))
+                        assertFalse("Close remains separate: $context", Rect.intersects(close, editor))
                         if (rtl) {
                             assertEquals(editor.left, clear.left)
                             assertTrue(clear.right <= editor.left + scene.editor.paddingLeft)
@@ -119,58 +136,42 @@ class ZfmSearchInputHostTest {
                             assertEquals(editor.right, clear.right)
                             assertTrue(clear.left >= editor.right - scene.editor.paddingRight)
                         }
-                        val geometry = listOf(editor, clear, close)
-                        if (original == null) {
-                            original = geometry
-                            padding = scene.editor.paddingEnd
-                        } else {
-                            assertEquals("First character/Clear cannot relocate controls", original, geometry)
-                            assertEquals(padding, scene.editor.paddingEnd)
-                        }
+                        assertEquals("Typing/Clear cannot relocate controls: $context", original, geometry)
+                        assertEquals(padding, scene.editor.paddingEnd)
                         if (width >= 320) {
-                            val trailing = if (rtl) editor.left else root.width - editor.right
-                            assertEquals("Field reaches its normal outer inset", root.paddingEnd, trailing)
+                            val row = bounds(windowRoot, input)
+                            val trailing = if (rtl) editor.left - row.left else row.right - editor.right
+                            assertEquals("Field reaches the outer inset: $context", input.paddingEnd, trailing)
                         }
-                        if (width != 600) render(scene.input,
-                            "after-font${scale.toInt()}-${if (rtl) "rtl-light" else "ltr-dark"}-${width}-$stage", theme)
+                        before?.let {
+                            assertEquals("No extra row: $context", it.input.height, input.height)
+                            assertEquals("Former Clear slot joins the field: $context",
+                                it.editor.width + 48, scene.editor.width)
+                        }
+                    } catch (failure: AssertionError) {
+                        // Keep every local geometry failure; the method still fails below.
+                        // There is no device input or continuation through an access guard.
+                        failures.add("$context :: ${failure.message}")
                     }
-                    scene.clear.visibility = View.GONE
-                    place(root, width)
-                    assertEquals(original!![0], bounds(root, scene.editor))
                 }
-                // The narrow content scrolls as a whole; no target is shrunk to fit.
-                place(scene.input, 80, View.MeasureSpec.AT_MOST)
-                val scroll = (scene.input as ViewGroup).getChildAt(0) as android.widget.HorizontalScrollView
-                assertEquals(80, scene.input.width)
-                assertTrue(scroll.getChildAt(0).width > scroll.width)
-                scroll.scrollTo(scroll.getChildAt(0).width, 0)
-                assertTrue(scroll.scrollX > 0)
-                renderPredecessorIfRequested(scene, context, theme, rtl, scale)
-            } finally { scene.dispose() }
+                scene.clear.visibility = View.GONE
+                place(windowRoot, width)
+                val editor = bounds(windowRoot, scene.editor)
+                if (original!![0] != editor)
+                    failures.add("font=$scale rtl=$rtl width=$width GONE moved editor: ${original[0]} -> $editor")
+                if (width == 80) {
+                    val scroll = (scene.input as ViewGroup).getChildAt(0) as android.widget.HorizontalScrollView
+                    assertEquals(80, scene.input.width)
+                    assertTrue(scroll.getChildAt(0).width > scroll.width)
+                    scroll.scrollTo(scroll.getChildAt(0).width, 0)
+                    assertTrue(scroll.scrollX > 0)
+                }
+            } finally { before?.dispose() }
         }
+        assertTrue("All measured geometry cases must pass:\n${failures.joinToString("\n")}", failures.isEmpty())
     }
 
-    private fun renderPredecessorIfRequested(after: Scene, context: Context, theme: ZfmTheme, rtl: Boolean, scale: Float) {
-        if (System.getProperty("zfm.search.renderDir") == null) return
-        val before = Scene(context, theme, rtl, predecessor = true)
-        try {
-            for (width in listOf(80, 320, 393)) for ((stage, query) in
-                listOf("empty" to "", "typed" to "zfmqa", "cleared" to "")) {
-                before.editor.text?.replace(0, before.editor.length(), query)
-                before.clear.visibility = if (query.isEmpty()) View.INVISIBLE else View.VISIBLE
-                place(before.input, width)
-                after.editor.text?.replace(0, after.editor.length(), query)
-                after.clear.visibility = before.clear.visibility
-                place(after.input, width)
-                assertEquals("Integrating Clear must not add a row", before.input.height, after.input.height)
-                assertEquals("The field gains exactly the former exterior Clear slot",
-                    before.editor.width + 48, after.editor.width)
-                render(before.input, "before-font${scale.toInt()}-${if (rtl) "rtl-light" else "ltr-dark"}-${width}-$stage", theme)
-            }
-        } finally { before.dispose() }
-    }
-
-    @Test fun themeAndWidthChangesKeepEditableCompositionSelectionAndFocusedEditor() = attached(scale = 2f) { scene, root ->
+    @Test fun themeAndWidthChangesKeepEditableCompositionSelectionAndFocusedEditor() = attached(scale = 2f, width = 600) { scene, root ->
         scene.editor.text?.replace(0, scene.editor.length(), "retained search")
         val text = requireNotNull(scene.editor.text)
         // Initial editor focus is fixture setup, not a claim about opener/Tab behavior.
@@ -201,59 +202,72 @@ class ZfmSearchInputHostTest {
     }
 
     @Test fun frameworkForwardSearchFindsVisibleClearSkipsHiddenClearAndTouchKeepsCallbacks() {
-        val predecessors = if (System.getProperty("zfm.search.predecessorClass") != null) listOf(true, false) else listOf(false)
         val expectedCallbacks = ArrayList<String>()
         val observedCallbacks = ArrayList<String>()
-        for (predecessor in predecessors) for (scale in listOf(1f, 2f)) for (rtl in listOf(false, true))
-          attached(rtl, scale, predecessor) { scene, root ->
-            val next = scene.theme.button(root.context, "Next") {}.apply { contentDescription = "Next" }
-            root.addView(next, LinearLayout.LayoutParams(-1, -2))
+        for (scale in listOf(1f, 2f)) for (rtl in listOf(false, true)) attached(rtl, scale) { candidate, root ->
+            val predecessor = if (System.getProperty("zfm.search.predecessorClass") != null)
+                Scene(candidate.editor.context, candidate.theme, rtl, predecessor = true) else null
+            predecessor?.let { root.addView(it.input, 0, LinearLayout.LayoutParams(-1, -2)) }
+            val scenes = listOfNotNull(predecessor?.let { true to it }, false to candidate)
+            val nextActions = ArrayList<smallthingz.ui.components.NativeMaterialButtonView>()
             try {
-                scene.editor.text?.replace(0, scene.editor.length(), "zfmqa")
-                scene.clear.visibility = View.VISIBLE
-                place(root, 393)
-                assertTrue(scene.editor.requestFocusFromTouch())
-                // ViewRoot's normal forward traversal uses this public search. No direct Clear
-                // requestFocus substitutes for discovering the candidate. This is not Tab injection.
-                assertSame(scene.clear, scene.editor.focusSearch(View.FOCUS_FORWARD))
-                for (visibility in listOf(View.INVISIBLE, View.GONE)) {
-                    scene.clear.visibility = visibility
+                for ((before, scene) in scenes) {
+                    val next = scene.theme.button(root.context, "Next") {}.apply { contentDescription = "Next" }
+                    nextActions.add(next)
+                    root.addView(next, root.indexOfChild(scene.input) + 1, LinearLayout.LayoutParams(-1, -2))
+                    scene.editor.text?.replace(0, scene.editor.length(), "zfmqa")
+                    scene.clear.visibility = View.VISIBLE
                     place(root, 393)
-                    assertSame("Hidden Clear must be skipped", next, scene.editor.focusSearch(View.FOCUS_FORWARD))
+                    assertSame(candidate.input.windowToken, scene.input.windowToken)
+                    assertTrue(scene.editor.requestFocusFromTouch())
+                    // Normal framework forward search, not a direct Clear focus assignment.
+                    assertSame(scene.clear, scene.editor.focusSearch(View.FOCUS_FORWARD))
+                    for (visibility in listOf(View.INVISIBLE, View.GONE)) {
+                        scene.clear.visibility = visibility
+                        place(root, 393)
+                        assertSame("Hidden Clear must be skipped", next, scene.editor.focusSearch(View.FOCUS_FORWARD))
+                    }
+                    scene.clear.visibility = View.VISIBLE
+                    place(root, 393)
+                    val node = checkNotNull(scene.clear.createAccessibilityNodeInfo())
+                    try {
+                        assertTrue(node.isClickable && node.isEnabled && node.isVisibleToUser)
+                        assertEquals("Clear search", node.contentDescription)
+                        assertTrue(node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+                    } finally { node.recycle() }
+                    val cohort = "predecessor=$before font=$scale rtl=$rtl"
+                    println("SEARCH_TOUCH_BEFORE $cohort clear=${bounds(root, scene.clear)} " +
+                        "editor=${bounds(root, scene.editor)} scrollX=${scene.editor.scrollX}")
+                    val clearEvents = tap(root, scene.clear)
+                    val afterClear = "clears=${scene.clears} closes=${scene.closes} query=${scene.editor.text}"
+                    val closeEvents = tap(root, scene.close)
+                    observedCallbacks.add("$cohort $afterClear finalClears=${scene.clears} finalCloses=${scene.closes} " +
+                        "clearEvents=$clearEvents closeEvents=$closeEvents delivered=${scene.deliveredPointerEvents}")
+                    expectedCallbacks.add("$cohort clears=1 closes=0 query= finalClears=1 finalCloses=1 " +
+                        "clearEvents=[true, true] closeEvents=[true, true] " +
+                        "delivered=[Clear search:0:1, Clear search:1:1, Close search:0:1, Close search:1:1]")
+                    println("SEARCH_TOUCH_RESULT ${observedCallbacks.last()}")
                 }
-                scene.clear.visibility = View.VISIBLE
-                place(root, 393)
-                val node = checkNotNull(scene.clear.createAccessibilityNodeInfo())
-                try {
-                    assertTrue(node.isClickable && node.isEnabled && node.isVisibleToUser)
-                    assertEquals("Clear search", node.contentDescription)
-                    assertTrue(node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
-                } finally { node.recycle() }
-                val cohort = "predecessor=$predecessor font=$scale rtl=$rtl"
-                println("SEARCH_TOUCH_BEFORE $cohort clear=${bounds(root, scene.clear)} " +
-                    "editor=${bounds(root, scene.editor)} scrollX=${scene.editor.scrollX}")
-                val clearEvents = tap(root, scene.clear)
-                val afterClear = "clears=${scene.clears} closes=${scene.closes} query=${scene.editor.text}"
-                val closeEvents = tap(root, scene.close)
-                observedCallbacks.add("$cohort $afterClear finalClears=${scene.clears} finalCloses=${scene.closes} " +
-                    "clearEvents=$clearEvents closeEvents=$closeEvents")
-                expectedCallbacks.add("$cohort clears=1 closes=0 query= finalClears=1 finalCloses=1 " +
-                    "clearEvents=[true, true] closeEvents=[true, true]")
-                println("SEARCH_TOUCH_RESULT ${observedCallbacks.last()}")
-            } finally { next.close() }
+            } finally {
+                nextActions.forEach { it.close() }
+                predecessor?.dispose()
+            }
         }
-        assertEquals("Same genuine finger path must activate each retained callback exactly once",
+        assertEquals("Same attached window and genuine finger path must deliver to each target and activate each callback once",
             expectedCallbacks, observedCallbacks)
     }
 
     private fun attached(rtl: Boolean = false, scale: Float = 1f, predecessor: Boolean = false,
-                         check: (Scene, LinearLayout) -> Unit) {
+                         dark: Boolean = true, width: Int = 393, check: (Scene, LinearLayout) -> Unit) {
+        val originalQualifiers = RuntimeEnvironment.getQualifiers()
         val originalScale = RuntimeEnvironment.getApplication().resources.configuration.fontScale
+        RuntimeEnvironment.setQualifiers("en-w${width}dp-h873dp-mdpi")
         RuntimeEnvironment.setFontScale(scale)
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         val activity = controller.get()
-        controller.create().start().resume()
-        val theme = ZfmTheme.resolve(activity, dark = true)
+        controller.setup()
+        activity.window.setLayout(width, 873)
+        val theme = ZfmTheme.resolve(activity, dark = dark)
         val scene = Scene(activity, theme, rtl, predecessor)
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -264,12 +278,18 @@ class ZfmSearchInputHostTest {
         try {
             controller.visible().windowFocusChanged(true)
             shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
-            place(root, 393)
+            place(root, width)
+            val decor = activity.window.decorView
+            val viewport = Rect().also(decor::getWindowVisibleDisplayFrame)
+            println("SEARCH_HOST_WINDOW width=$width viewport=$viewport decor=${decor.width}")
+            assertTrue("Configured window must cover the measured control", viewport.width() >= width)
+            assertTrue("The actual decor must also cover the measured control", decor.width >= width)
             assertTrue(scene.editor.isAttachedToWindow && scene.editor.hasWindowFocus())
             check(scene, root)
         } finally {
             scene.dispose()
             controller.pause().stop().destroy()
+            RuntimeEnvironment.setQualifiers(originalQualifiers)
             RuntimeEnvironment.setFontScale(originalScale)
         }
     }
@@ -283,6 +303,11 @@ class ZfmSearchInputHostTest {
         val activity = root.context as ComponentActivity
         val decor = activity.window.decorView
         val offset = IntArray(2).also(decor::getLocationOnScreen)
+        val full = Rect(point[0], point[1], point[0] + target.width, point[1] + target.height)
+        val visibleScreen = Rect(visible).apply { this.offset(offset[0], offset[1]) }
+        assertEquals("The entire target must be visibly inside its actual window", full, visibleScreen)
+        val viewport = Rect().also(decor::getWindowVisibleDisplayFrame)
+        assertTrue("The configured window viewport must contain the real target: $full in $viewport", viewport.contains(full))
         val down = android.os.SystemClock.uptimeMillis()
         val results = ArrayList<Boolean>()
         for ((index, action) in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).withIndex()) {
