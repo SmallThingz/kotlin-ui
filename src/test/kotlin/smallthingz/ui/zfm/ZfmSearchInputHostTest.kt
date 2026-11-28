@@ -40,7 +40,7 @@ import smallthingz.ui.icons.MaterialRoundedIconDrawable
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class ZfmSearchInputHostTest {
-    private class Scene(context: Context, val theme: ZfmTheme, rtl: Boolean, predecessor: Boolean = false) {
+    private class Scene(private val context: Context, val theme: ZfmTheme, rtl: Boolean, predecessor: Boolean = false) {
         var clears = 0
         var closes = 0
         val editor = theme.appearance.compactField.createField(context, theme.colors).apply {
