@@ -11,13 +11,18 @@ import smallthingz.ui.components.NativePermissionRow
 import smallthingz.ui.icons.MaterialRoundedIcon
 import smallthingz.ui.icons.MaterialRoundedIconDrawable
 
-/** Icon-only permission marker and status paint. Capability/permission observation stays in the app. */
+/**
+ * Icon-only permission marker and status paint. Capability/permission observation stays in the app.
+ * [reservedStatusText] lets the caller reserve its localized pending label's body geometry while
+ * resolved rows expose only their actual status. Null preserves the existing compact layout.
+ */
 open class InjectPermissionRow(
     context: Context,
     theme: InjectTheme,
     @DrawableRes iconResource: Int,
     style: NativeDetailCardStyle = InjectPluginVisuals.permissionStyle,
     inputRoot: () -> View? = { null },
+    reservedStatusText: String?,
 ) : NativePermissionRow(
     context, InjectPluginVisuals.permissionTitleStyle, InjectPluginVisuals.permissionBodyStyle,
     theme.density, theme.fontResolver,
@@ -28,8 +33,14 @@ open class InjectPermissionRow(
             scaleType = ImageView.ScaleType.FIT_CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }),
-    ImageView(context), inputRoot = inputRoot, style = style,
+    ImageView(context), inputRoot = inputRoot, style = style, reservedBodyText = reservedStatusText,
 ) {
+    // Preserve the original constructor, including callers using a trailing inputRoot lambda.
+    constructor(context: Context, theme: InjectTheme, @DrawableRes iconResource: Int,
+        style: NativeDetailCardStyle = InjectPluginVisuals.permissionStyle,
+        inputRoot: () -> View? = { null },
+    ) : this(context, theme, iconResource, style, inputRoot, reservedStatusText = null)
+
     private val rowPalette = InjectPluginVisuals.permissionPalette(theme.palette)
     private val grantedIcon by lazy {
         MaterialRoundedIconDrawable(MaterialRoundedIcon.CheckCircle, theme.density.density, theme.palette.primary)

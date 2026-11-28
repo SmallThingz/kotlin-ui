@@ -9,7 +9,11 @@ import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.text.view.NativeMergedRowAccessibilityState
 import smallthingz.ui.unit.Density
 
-/** A permission's current status and optional request action. The host supplies platform state. */
+/**
+ * A permission's current status and optional request action. The host supplies platform state.
+ * [reservedBodyText] can keep an asynchronous status body's slot without announcing that text
+ * after the actual status changes. By default absent bodies consume no space.
+ */
 open class NativePermissionRow(
     context: Context,
     titleStyle: TextStyle,
@@ -24,8 +28,9 @@ open class NativePermissionRow(
     inputRoot: () -> View? = { null },
     style: NativeDetailCardStyle = NativeDetailCardStyle(),
     standaloneAccessibility: Boolean = true,
+    reservedBodyText: String? = null,
 ) : NativeDetailCardRow(context, titleStyle, bodyStyle, density, resolver, marker, trailing,
-    trailingWidthDp, trailingHeightDp, inputRoot, style) {
+    trailingWidthDp, trailingHeightDp, inputRoot, style, reservedBodyText = reservedBodyText) {
     private var titleText = ""
     private var bodyText: String? = null
     private var status: CharSequence? = null
