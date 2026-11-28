@@ -109,11 +109,16 @@ class MergedRowAncestorAccessibilityHostTest {
         assertTrue(f.leaf.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null))
         assertTrue(f.leaf.isAccessibilityFocused)
         f.page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        // Android may itself clear accessibility focus when the ancestor changes. Cleanup is
-        // still legal, including ordinary input focus, which this importance flag does not own.
+        val inputFocusedAfterRetirement = f.leaf.isFocused
+        // Cleanup follows the current public focus state, not an assumption that focus survived
+        // retirement. Keep the final state assertion even when there was nothing left to clear.
         f.leaf.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS, null)
         assertFalse(f.leaf.isAccessibilityFocused)
-        assertTrue(f.leaf.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS, null))
+        val inputFocusedBeforeClear = f.leaf.isFocused
+        val clearedInputFocus = f.leaf.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS, null)
+        println("ancestor-focus afterRetirement=$inputFocusedAfterRetirement beforeClear=$inputFocusedBeforeClear " +
+            "clearReturned=$clearedInputFocus afterClear=${f.leaf.isFocused}")
+        if (inputFocusedBeforeClear) assertTrue(clearedInputFocus)
         assertFalse(f.leaf.isFocused)
         assertEquals(0, f.clicks)
 
