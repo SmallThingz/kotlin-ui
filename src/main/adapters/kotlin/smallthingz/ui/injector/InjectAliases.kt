@@ -20,3 +20,5 @@ typealias InjectIcon = smallthingz.ui.inject.InjectIcon
 typealias InjectSheetButton = smallthingz.ui.inject.InjectSheetButton
 typealias InjectSheetActions = smallthingz.ui.inject.InjectSheetActions
 typealias InjectTitledTopBarLayout = smallthingz.ui.inject.InjectTitledTopBarLayout
+typealias InjectMainLayout = smallthingz.ui.inject.InjectMainLayout
+typealias InjectMainSettingsMotion = smallthingz.ui.inject.InjectMainSettingsMotion
