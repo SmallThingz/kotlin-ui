@@ -2,9 +2,9 @@ package smallthingz.ui.zfm
 
 import android.content.res.Configuration
 import android.graphics.Rect
-import android.text.Spanned
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -61,7 +61,8 @@ class ZfmSearchLayoutIntegrationTest {
         view.layout(0, 0, view.measuredWidth, view.measuredHeight)
     }
 
-    private fun bounds(scene: Scene, view: View) = Rect(0, 0, view.width, view.height).also {
+    private fun bounds(scene: Scene, view: View) = Rect().also {
+        view.getDrawingRect(it)
         scene.chrome.offsetDescendantRectToMyCoords(view, it)
     }
 
@@ -109,25 +110,29 @@ class ZfmSearchLayoutIntegrationTest {
     @Test fun statusAndWidthChangesRetainEditorParentSelectionAndComposition() = main {
         val s = scene(font = 2f)
         s.editor.setText("retained search")
-        s.editor.setSelection(2, 5)
         val text = requireNotNull(s.editor.text)
-        val composition = Any()
-        text.setSpan(composition, 1, 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE or Spanned.SPAN_COMPOSING)
         val parent = s.editor.parent
         s.editor.requestFocus()
+        s.editor.setSelection(2, 5)
         val focused = s.editor.hasFocus()
-        for (width in listOf(360, 80, 600, 320)) {
-            s.status.text = "Changing result status ".repeat(8)
-            s.chrome.bind(true, s.status.text.toString(), s.status)
-            measure(s.chrome, width)
-            assertSame(parent, s.editor.parent)
-            assertSame(text, s.editor.text)
-            assertEquals(2, s.editor.selectionStart)
-            assertEquals(5, s.editor.selectionEnd)
-            assertEquals(1, BaseInputConnection.getComposingSpanStart(text))
-            assertEquals(4, BaseInputConnection.getComposingSpanEnd(text))
-            assertEquals(focused, s.editor.hasFocus())
-        }
+        val connection = checkNotNull(s.editor.onCreateInputConnection(EditorInfo()))
+        assertTrue(connection.setComposingRegion(1, 4))
+        assertEquals(1, BaseInputConnection.getComposingSpanStart(text))
+        assertEquals(4, BaseInputConnection.getComposingSpanEnd(text))
+        try {
+            for (width in listOf(360, 80, 600, 320)) {
+                s.status.text = "Changing result status ".repeat(8)
+                s.chrome.bind(true, s.status.text.toString(), s.status)
+                measure(s.chrome, width)
+                assertSame(parent, s.editor.parent)
+                assertSame(text, s.editor.text)
+                assertEquals(2, s.editor.selectionStart)
+                assertEquals(5, s.editor.selectionEnd)
+                assertEquals(1, BaseInputConnection.getComposingSpanStart(text))
+                assertEquals(4, BaseInputConnection.getComposingSpanEnd(text))
+                assertEquals(focused, s.editor.hasFocus())
+            }
+        } finally { connection.closeConnection() }
     }
 
     @Test fun narrowAtMostViewportRetainsScrollableTargetsWithoutExceedingParent() = main {
