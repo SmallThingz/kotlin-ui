@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import smallthingz.ui.components.CachedPathIconDrawable
 import smallthingz.ui.components.NativePathIconMask
 import smallthingz.ui.components.NativeButtonPalette
@@ -179,6 +180,12 @@ class GalleryHealDecisionRow(context: Context, private val cancelAction: Button,
         cancelAction.layout(cancelLeft, cancelTop, cancelLeft + cancelAction.measuredWidth,
             cancelTop + cancelAction.measuredHeight)
     }
+
+    /** Logical start of the actual compact targets, never their larger reserved slots. */
+    internal fun comparisonBoundary(): Int? {
+        if (!compact || cancelAction.visibility != VISIBLE || applyAction.visibility != VISIBLE) return null
+        return if (layoutDirection == LAYOUT_DIRECTION_RTL) cancelAction.right else cancelAction.left
+    }
 }
 
 /** Comparison precedes the decision row; both retained rows keep their exact width/height rules. */
@@ -223,6 +230,47 @@ class GalleryHealDecisionGroup(context: Context, private val comparisonRow: View
      */
     internal fun extendDecisionTo(reservedBottom: Int, minimumTop: Int = top) {
         val spare = reservedBottom - bottom
-        if (spare > 0) layout(left, reservedTop(reservedBottom, minimumTop), right, reservedBottom)
+        if (spare > 0) {
+            layout(left, reservedTop(reservedBottom, minimumTop), right, reservedBottom)
+            placeComparisonBesideDecisions()
+        }
+    }
+
+    /** Ready-only placement inside the unchanged, measured two-row envelope.
+     * Keep the retained row/choice and its input/accessibility owners. Natural parent layout
+     * restores the original frames before every new placement; no reparenting or translation.
+     */
+    private fun placeComparisonBesideDecisions() {
+        val comparison = comparisonRow as? GalleryActionRow ?: return
+        val decisions = decisionRow as? GalleryHealDecisionRow ?: return
+        if (comparison.visibility != VISIBLE || decisions.visibility != VISIBLE ||
+            comparison.childCount != 1 || comparison.layoutDirection != decisions.layoutDirection ||
+            decisions.layoutDirection != layoutDirection) return
+        val boundary = decisions.comparisonBoundary() ?: return
+        val choice = comparison.getChildAt(0) as? TextView ?: return
+        val label = choice.layout ?: return
+        val target = (48f * resources.displayMetrics.density).roundToInt()
+        if (choice.visibility != VISIBLE || choice.measuredWidth < target || choice.measuredHeight < target ||
+            label.lineCount != 1 || label.getEllipsisCount(0) != 0 ||
+            label.getLineEnd(0) != label.text.length ||
+            label.getLineWidth(0) > choice.measuredWidth - choice.compoundPaddingLeft - choice.compoundPaddingRight) return
+        val childParams = choice.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        childParams.resolveLayoutDirection(comparison.layoutDirection)
+        val rowWidth = comparison.paddingLeft + childParams.leftMargin + choice.measuredWidth +
+            childParams.rightMargin + comparison.paddingRight
+        val rowHeight = comparison.measuredHeight
+        if (rowWidth < comparison.minimumWidth || rowWidth > comparison.measuredWidth ||
+            rowHeight > decisions.height) return
+        val gap = (comparison.gapDp * resources.displayMetrics.density).roundToInt().coerceAtLeast(0)
+        val rowLeft = decisions.left + boundary + if (layoutDirection == LAYOUT_DIRECTION_RTL) gap
+            else -gap - rowWidth
+        val rowTop = decisions.top + (decisions.height - rowHeight) / 2
+        val params = comparison.layoutParams as ViewGroup.MarginLayoutParams
+        params.resolveLayoutDirection(layoutDirection)
+        if (rowLeft < paddingLeft + params.leftMargin ||
+            rowLeft + rowWidth > width - paddingRight - params.rightMargin ||
+            rowTop < paddingTop + params.topMargin ||
+            rowTop + rowHeight > height - paddingBottom - params.bottomMargin) return
+        comparison.layout(rowLeft, rowTop, rowLeft + rowWidth, rowTop + rowHeight)
     }
 }

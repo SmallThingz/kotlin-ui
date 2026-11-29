@@ -3,8 +3,13 @@ package smallthingz.ui.components
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import java.time.Duration
@@ -136,6 +141,141 @@ class NativeSettingsRowAdmissionHostTest {
         assertEquals(2, declinedLongs)
     }
 
+    @Test fun identicalGeometryKeepsLatestActionAndSemanticsWithoutRequestingLayout() = withRow { row, _ ->
+        val icon = ColorDrawable(Color.RED)
+        var oldClicks = 0
+        var latestClicks = 0
+        row.bind("Fixture", "Detail", icon, "On") { oldClicks++ }
+        row.isSelected = true
+        layoutRow(row, 320)
+        val before = geometry(row)
+        val description = row.contentDescription
+
+        row.bind("Fixture", "Detail", icon, "On") { latestClicks++ }
+        assertFalse("Equal geometry must not dirty the attached row's layout", row.isLayoutRequested)
+        assertEquals(before, geometry(row))
+        assertEquals(description, row.contentDescription)
+        assertTrue(row.isSelected)
+        assertTrue(row.isEnabled)
+        assertTrue(row.performClick())
+        assertEquals(0, oldClicks)
+        assertEquals(1, latestClicks)
+
+        row.bind("Fixture", "Detail", icon, "On", onClick = null)
+        assertFalse(row.isClickable)
+        assertFalse(row.isFocusable)
+        assertNull(row.contentDescription)
+        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, row.importantForAccessibility)
+        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO, row.titleView.importantForAccessibility)
+        row.performClick()
+        assertEquals(1, latestClicks)
+        row.bind("Fixture", "Detail", icon, "On") { latestClicks++ }
+        assertTrue(row.isClickable)
+        assertTrue(row.isFocusable)
+        assertEquals(description, row.contentDescription)
+        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_YES, row.importantForAccessibility)
+        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, row.titleView.importantForAccessibility)
+        assertTrue(row.performClick())
+        assertEquals(2, latestClicks)
+        assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(3, latestClicks)
+        assertEquals(0, oldClicks)
+
+        layoutRow(row, 320)
+        icon.invalidateSelf()
+        row.bind("Fixture", "Detail", icon, "On") { latestClicks++ }
+        assertFalse("Same drawable invalidation is paint-only", row.isLayoutRequested)
+        assertSame(icon, (row.getChildAt(0) as android.widget.ImageView).drawable)
+        assertEquals(before, geometry(row))
+    }
+
+    @Test fun changedBindingsReflowAtNarrowWidthsWithRtlAndLargeText() {
+        for (fontScale in listOf(1f, 1.6f)) for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+            withRow(fontScale) { row, _ ->
+                row.layoutDirection = direction
+                val width = if (fontScale == 1f && direction == View.LAYOUT_DIRECTION_LTR) 320 else 144
+                val title = "A longer title that must wrap at the available width"
+                val detail = "Additional detail on a separate line"
+                val value = "A trailing value"
+                val icon = ColorDrawable(Color.RED)
+                val bindings = listOf(
+                    Triple("A", null, null),
+                    Triple(title, null, null),
+                    Triple(title, detail, null),
+                    Triple(title, detail, value),
+                )
+                var previousHeight = 0
+                for ((index, binding) in bindings.withIndex()) {
+                    val beforeRequest = "row=${row.isLayoutRequested}, text=${row.getChildAt(1).isLayoutRequested}, " +
+                        "trailing=${row.getChildAt(2).isLayoutRequested}, value=${row.valueView.isLayoutRequested}, " +
+                        "trailingVisibility=${row.getChildAt(2).visibility}"
+                    row.bind(binding.first, binding.second, value = binding.third)
+                    assertTrue("Changed text/presence must request layout: font=$fontScale direction=$direction " +
+                        "width=$width binding=$index before=[$beforeRequest] " +
+                        "afterTrailing=${row.getChildAt(2).isLayoutRequested} afterValue=${row.valueView.isLayoutRequested}",
+                        row.isLayoutRequested)
+                    layoutRow(row, width)
+                    assertEquals(direction, row.layoutDirection)
+                    if (index in 1..2) assertTrue("Added title/detail must grow the row", row.height > previousHeight)
+                    previousHeight = row.height
+                    val fresh = Row(row.context).apply {
+                        layoutDirection = direction
+                        bind(binding.first, binding.second, value = binding.third)
+                    }
+                    layoutRow(fresh, width)
+                    assertEquals("Retained geometry must match a fresh binding", geometry(fresh), geometry(row))
+                    if (index == 3 && width == 144) assertTrue("Long value stacks below the title/detail",
+                        row.getChildAt(2).top >= row.getChildAt(1).bottom)
+                }
+                row.bind(title, detail, icon, value)
+                assertTrue("Showing the icon must request layout", row.isLayoutRequested)
+                layoutRow(row, width)
+                val withIcon = geometry(row)
+                val replacement = object : ColorDrawable(Color.BLUE) {
+                    override fun getIntrinsicWidth() = 80
+                    override fun getIntrinsicHeight() = 60
+                }
+                row.bind(title, detail, replacement, value)
+                layoutRow(row, width)
+                assertSame(replacement, (row.getChildAt(0) as android.widget.ImageView).drawable)
+                assertEquals("Changing drawable identity retains the fixed icon slot", withIcon, geometry(row))
+                row.bind(title, detail, value = value)
+                assertTrue("Hiding the icon must request layout", row.isLayoutRequested)
+                layoutRow(row, width)
+                val fresh = Row(row.context).apply {
+                    layoutDirection = direction
+                    bind(title, detail, value = value)
+                }
+                layoutRow(fresh, width)
+                assertEquals(geometry(fresh), geometry(row))
+                row.bind("A")
+                assertTrue("Removing detail/value must request layout", row.isLayoutRequested)
+                layoutRow(row, width)
+                assertTrue("Removing wrapped content must shrink the row", row.height < previousHeight)
+                val short = geometry(row)
+                row.bind("B")
+                assertEquals("Equal-size character replacement still updates text", "B", row.titleView.text.toString())
+                layoutRow(row, width)
+                assertEquals(short, geometry(row))
+            }
+        }
+    }
+
+    private fun layoutRow(row: NativeSettingsRow, width: Int) {
+        row.measure(exact(width), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        row.layout(0, 0, row.measuredWidth, row.measuredHeight)
+        assertFalse(row.isLayoutRequested)
+    }
+
+    /** Ignore stale bounds of GONE children; compare the complete currently measured subtree. */
+    private fun geometry(view: View): List<Int> = buildList {
+        addAll(listOf(view.left, view.top, view.right, view.bottom, view.measuredWidth, view.measuredHeight))
+        if (view is ViewGroup) for (index in 0 until view.childCount) {
+            val child = view.getChildAt(index)
+            if (child.visibility != View.GONE) addAll(geometry(child))
+        }
+    }
+
     private class GateHost(context: Context) : FrameLayout(context), NativeInputGate {
         override var acceptsNativeInput = true
     }
@@ -151,12 +291,16 @@ class NativeSettingsRowAdmissionHostTest {
         override fun showContextMenu(): Boolean { contextMenus++; return true }
     }
 
-    private fun withRow(block: (Row, GateHost) -> Unit) {
+    private fun withRow(fontScale: Float = 1f, block: (Row, GateHost) -> Unit) {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
+        val originalFlags = activity.applicationInfo.flags
+        activity.applicationInfo.flags = originalFlags or ApplicationInfo.FLAG_SUPPORTS_RTL
         val root = NativePageTransition.InputRoot(activity)
         val gate = GateHost(activity)
-        val row = Row(activity)
+        val rowContext = if (fontScale == 1f) activity else activity.createConfigurationContext(
+            Configuration(activity.resources.configuration).apply { this.fontScale = fontScale })
+        val row = Row(rowContext)
         root.addView(gate, FrameLayout.LayoutParams(-1, -1))
         gate.addView(row, FrameLayout.LayoutParams(320, 88))
         activity.setContentView(root)
@@ -171,7 +315,10 @@ class NativeSettingsRowAdmissionHostTest {
             assertTrue(row.isShown)
             assertTrue(row.hasWindowFocus())
             block(row, gate)
-        } finally { controller.pause().stop().destroy() }
+        } finally {
+            controller.pause().stop().destroy()
+            activity.applicationInfo.flags = originalFlags
+        }
     }
 
     private fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)

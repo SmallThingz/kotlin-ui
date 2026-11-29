@@ -21,12 +21,172 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.Locale
 import kotlin.math.roundToInt
+import smallthingz.ui.components.NativeChip
+import smallthingz.ui.components.NativeColorScheme
 
 /** Real Android layout and scroll transforms with post-layout placement.
  * Forced layouts below evaluate the final viewport. Between layouts, content scrolls naturally.
  * No Activity, settings or media mutation. */
 @RunWith(AndroidJUnit4::class)
 class GalleryHealReservedDecisionLayoutIntegrationTest {
+    @Test fun readyComparisonSharesDecisionLineWithoutChangingReservationOrHitOwnership() = onMain {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        for (font in listOf(1f, 2f)) for (rtl in listOf(false, true)) {
+            val context = ContextThemeWrapper(target, android.R.style.Theme_Material_NoActionBar).apply {
+                applyOverrideConfiguration(Configuration(target.resources.configuration).apply {
+                    fontScale = font
+                    setLayoutDirection(if (rtl) Locale.forLanguageTag("ar") else Locale.US)
+                })
+            }
+            val f = Fixture(context, rtl, wrappedComparison = true)
+            val before = f.before as NativeChip
+            val comparison = f.group.getChildAt(0) as GalleryActionRow
+            val events = listOf(mutableListOf<Int>(), mutableListOf<Int>(), mutableListOf<Int>())
+            val controls = listOf<TextView>(before, f.discard, f.apply)
+            var toggles = 0
+            before.onCheckedChange = { toggles++ }
+            // Detached hierarchy routing; activate the actual recipient synchronously rather
+            // than relying on an unattached View's posted click. No lifecycle/phone claim.
+            controls.forEachIndexed { index, view ->
+                view.setOnTouchListener { recipient, event ->
+                    events[index] += event.actionMasked
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> recipient.isPressed = true
+                        MotionEvent.ACTION_UP -> { recipient.isPressed = false; recipient.performClick() }
+                        MotionEvent.ACTION_CANCEL -> recipient.isPressed = false
+                    }
+                    true
+                }
+            }
+            fun groupBounds(view: View) = Rect(0, 0, view.width, view.height).also {
+                f.group.offsetDescendantRectToMyCoords(view, it)
+            }
+            fun send(action: Int, bounds: Rect, down: Long): Boolean {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                return try { f.group.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+            fun assertTargets() {
+                val group = Rect(0, 0, f.group.width, f.group.height)
+                for (control in controls) {
+                    assertTrue(control.width >= f.dp(48) && control.height >= f.dp(48))
+                    assertTrue(group.contains(groupBounds(control)))
+                    var view: View = control
+                    while (view !== f.group) {
+                        val parent = view.parent as ViewGroup
+                        assertTrue("Every ancestor admits the complete target",
+                            view.left >= 0 && view.top >= 0 && view.right <= parent.width && view.bottom <= parent.height)
+                        view = parent
+                    }
+                    val label = checkNotNull(control.layout)
+                    for (line in 0 until label.lineCount) assertEquals(0, label.getEllipsisCount(line))
+                    assertEquals(label.text.length, label.getLineEnd(label.lineCount - 1))
+                }
+                val b = groupBounds(before); val d = groupBounds(f.discard); val a = groupBounds(f.apply)
+                assertFalse(Rect.intersects(b, d)); assertFalse(Rect.intersects(b, a)); assertFalse(Rect.intersects(d, a))
+            }
+            fun assertInline() {
+                assertTargets()
+                val b = groupBounds(before); val d = groupBounds(f.discard); val a = groupBounds(f.apply)
+                assertEquals(d.exactCenterY(), b.exactCenterY(), 1f)
+                assertEquals(a.exactCenterY(), b.exactCenterY(), 1f)
+                assertEquals(f.dp(8), if (rtl) b.left - d.right else d.left - b.right)
+                assertTrue(f.bounds(before).top - f.bounds(f.guidance).bottom >= f.actionGap)
+                assertSame(before, comparison.getChildAt(0))
+                assertSame(f.discard, f.decisions.getChildAt(0))
+                assertSame(f.apply, (f.decisions.getChildAt(1) as FrameLayout).getChildAt(0))
+            }
+            try {
+                f.width = f.dp(if (font == 1f) 411 else 640)
+                f.discard.text = "Discard"
+                f.selecting(); f.panel.reservation = f.panel.measuredHeight
+                val reserved = f.panel.reservation
+                val photoBudget = f.dp(1000) - f.scroll.measuredHeight
+                f.ready(false)
+                val measured = f.group.measuredHeight
+                val naturalDecision = f.bounds(f.decisions)
+                val naturalGroupTop = f.group.top
+                val oldComparison = groupBounds(before)
+                val guidanceSize = f.guidance.width to f.guidance.height
+                assertTrue(before.requestFocus())
+                f.ready(true)
+                assertInline()
+                assertEquals(measured, f.group.measuredHeight)
+                assertEquals(reserved, f.panel.measuredHeight)
+                assertEquals(photoBudget, f.dp(1000) - f.scroll.measuredHeight)
+                assertEquals(guidanceSize, f.guidance.width to f.guidance.height)
+                assertEquals(naturalDecision.height(), f.decisions.height)
+                assertEquals(reserved - f.panel.paddingBottom, f.bounds(f.decisions).bottom)
+                assertTrue(f.group.top > naturalGroupTop)
+                assertSame(before, f.panel.findFocus())
+                assertEquals(0, f.clicks); assertEquals(0, toggles)
+
+                // Old upper-row location is now empty; no invisible retained hit target.
+                assertFalse(Rect.intersects(oldComparison, groupBounds(before)))
+                val oldDown = SystemClock.uptimeMillis()
+                assertFalse(send(MotionEvent.ACTION_DOWN, oldComparison, oldDown))
+                send(MotionEvent.ACTION_UP, oldComparison, oldDown)
+                assertTrue(events.all { it.isEmpty() }); assertEquals(0, f.clicks); assertEquals(0, toggles)
+
+                // The full-width decision parent overlaps Before's rectangle but must not
+                // consume it. Re-layout during the retained press cannot activate or replace it.
+                assertTrue(groupBounds(f.decisions).contains(groupBounds(before)))
+                for ((index, control) in controls.withIndex()) {
+                    events.forEach { it.clear() }
+                    val bounds = groupBounds(control)
+                    val down = SystemClock.uptimeMillis()
+                    assertTrue(send(MotionEvent.ACTION_DOWN, bounds, down))
+                    assertTrue(control.isPressed)
+                    repeat(2) { f.ready(true); assertInline(); assertEquals(bounds, groupBounds(control)) }
+                    assertTrue(control.isPressed)
+                    assertEquals(if (index == 0) 0 else 1, toggles)
+                    assertTrue(send(MotionEvent.ACTION_UP, bounds, down))
+                    assertFalse(control.isPressed)
+                    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), events[index])
+                    assertTrue(events.filterIndexed { i, _ -> i != index }.all { it.isEmpty() })
+                }
+                assertTrue(before.isChecked); assertEquals(1, toggles); assertEquals(2, f.clicks)
+
+                // Return to the original two-row measurement/frames, then re-enter compact.
+                f.ready(false)
+                assertEquals(oldComparison, groupBounds(before))
+                assertEquals(naturalDecision, f.bounds(f.decisions))
+                f.ready(true); assertInline()
+                f.apply.visibility = View.INVISIBLE
+                f.ready(false); val working = groupBounds(before)
+                f.ready(true)
+                assertTrue("Invisible Apply keeps the original stacked comparison",
+                    groupBounds(before).bottom <= groupBounds(f.decisions).top)
+                assertEquals(measured, f.group.measuredHeight)
+                assertEquals(working.height(), before.height)
+                f.apply.visibility = View.VISIBLE
+                f.ready(true); assertInline()
+
+                f.panel.clearFocus()
+                f.width = f.dp(240)
+                before.bind("Before this complete repair preview", checked = true)
+                f.discard.text = "Discard preview without applying changes"
+                f.apply.text = "Apply this preview to the photo"
+                f.ready(false)
+                val narrowMeasured = f.group.measuredHeight
+                f.ready(true)
+                assertTargets()
+                assertTrue("Wrapped comparison remains above the decision row", f.bounds(before).bottom <= f.bounds(f.decisions).top)
+                assertEquals(narrowMeasured, f.group.measuredHeight)
+                assertTrue(before.layout.lineCount > 1 || f.discard.layout.lineCount > 1)
+                f.width = f.dp(if (font == 1f) 411 else 640)
+                f.scroll.scrollTo(0, 0)
+                before.bind("Before heal", checked = true); f.discard.text = "Discard"; f.apply.text = "Apply"
+                f.ready(true); assertInline()
+                assertEquals(measured, f.group.measuredHeight)
+                assertTrue(before.isChecked); assertEquals(1, toggles); assertEquals(2, f.clicks)
+            } finally {
+                controls.forEach { it.setOnTouchListener(null) }
+                before.close(); f.panel.clearFocus(); f.scroll.removeAllViews()
+            }
+        }
+    }
+
     @Test fun compactDecisionRetainsLegacyHeightAndTargetsAcrossResizeAndFallback() = onMain {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         for (font in listOf(1f, 2f)) for (rtl in listOf(false, true)) {
@@ -447,7 +607,8 @@ class GalleryHealReservedDecisionLayoutIntegrationTest {
         }
     }
 
-    private class Fixture(val context: Context, rtl: Boolean, trailingHeightDp: Int = 600) {
+    private class Fixture(val context: Context, rtl: Boolean, trailingHeightDp: Int = 600,
+        wrappedComparison: Boolean = false) {
         fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
         val actionGap get() = (GalleryDesign.appearance.modals.sheet.actionsGapDp *
             context.resources.displayMetrics.density).roundToInt().coerceAtLeast(0)
@@ -460,12 +621,19 @@ class GalleryHealReservedDecisionLayoutIntegrationTest {
             isFocusableInTouchMode = true
             setOnClickListener { clicks++ }
         }
-        val before = button("Before heal")
+        val before: TextView = if (wrappedComparison) NativeChip(context,
+            NativeColorScheme.fallback(false).pageControls, GalleryHealControlsStyle.comparisonChoice).apply {
+                setSingleLine(false); maxLines = Int.MAX_VALUE; ellipsize = null
+                isFocusableInTouchMode = true
+                bind("Before heal", checked = false)
+            } else button("Before heal")
         val discard = button("Discard preview")
         val apply = button("Apply")
         val details = button("Details").apply { visibility = View.GONE }
         val decisions = GalleryHealDecisionRow(context, discard, apply)
-        val group = GalleryHealDecisionGroup(context, before, decisions)
+        val group = GalleryHealDecisionGroup(context, if (wrappedComparison)
+            GalleryActionRow(context, gapDp = 8f, verticalGapDp = 4f, alignEnd = true).apply { addView(before) }
+            else before, decisions)
         val guidance = TextView(context).apply {
             text = "Check the preview before applying."
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
