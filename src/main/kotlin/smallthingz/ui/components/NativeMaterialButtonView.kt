@@ -179,6 +179,14 @@ open class NativeMaterialButtonView private constructor(
             leading?.layout(ix, iy, ix + iconWidth, iy + iconHeight)
             icon?.setBounds(ix, iy, ix + iconWidth, iy + iconHeight)
         }
+        override fun onRtlPropertiesChanged(layoutDirection: Int) {
+            super.onRtlPropertiesChanged(layoutDirection)
+            // Relative drawable bounds and the cached content drawing must both change,
+            // even when switching direction leaves this inner view's bounds unchanged.
+            icon?.layoutDirection = layoutDirection
+            requestLayout()
+            invalidate()
+        }
         override fun onDraw(canvas: Canvas) {
             icon?.let { it.layoutDirection = layoutDirection; it.draw(canvas) }
         }
