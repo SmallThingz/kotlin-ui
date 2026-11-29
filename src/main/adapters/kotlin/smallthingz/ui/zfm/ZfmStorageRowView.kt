@@ -8,6 +8,7 @@ import android.graphics.drawable.Drawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -86,7 +87,7 @@ class ZfmStorageRowView(
         layoutParams = ViewGroup.LayoutParams(-1, -2)
         minimumHeight = dp(56)
         setPadding(dp(8), dp(6), dp(8), dp(6))
-        descendantFocusability = FOCUS_AFTER_DESCENDANTS
+        descendantFocusability = FOCUS_BEFORE_DESCENDANTS
         addView(body, ViewGroup.LayoutParams(-1, -2))
         isFocusable = true
         filename.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -142,6 +143,8 @@ class ZfmStorageRowView(
         selectDescription: String? = null) {
         this.selecting = selecting
         bindAction(enabled, theme.ink)
+        isClickable = enabled && binding != null && hasRowAction
+        isLongClickable = enabled && binding != null && hasRowLongAction
         isSelected = selected; isActivated = selected || previewing
         setBackgroundColor(if (isActivated) theme.selection else Color.TRANSPARENT)
         alpha = if (enabled) 1f else .5f
@@ -168,7 +171,21 @@ class ZfmStorageRowView(
         cancelPendingInputEvents(); selectionControl.cancelPendingInputEvents()
         moreAction.cancelPendingInputEvents(); expandAction.cancelPendingInputEvents()
         retireRow()
+        isLongClickable = false
         selectionControl.isEnabled = false; moreAction.isEnabled = false; expandAction.isEnabled = false
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        val active = binding != null && isEnabled
+        info.isClickable = active && hasRowAction
+        info.isLongClickable = active && hasRowLongAction
+        info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+        info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK)
+        if (info.isClickable) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
+            AccessibilityNodeInfo.ACTION_CLICK, contentDescription))
+        if (info.isLongClickable) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
+            AccessibilityNodeInfo.ACTION_LONG_CLICK, selectionControl.contentDescription))
     }
 
     private fun move(child: View, parent: LinearLayout, params: LinearParams) {
