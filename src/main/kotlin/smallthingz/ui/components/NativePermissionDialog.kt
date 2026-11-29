@@ -9,6 +9,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
+import android.text.Layout
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -30,6 +31,36 @@ import smallthingz.ui.text.font.createFontFamilyResolver
 import smallthingz.ui.unit.Density
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+
+/** Trusted, caller-resolved identity. Names belong in the localized question and accessibility. */
+data class NativePermissionAppIdentity(
+    val icon: Drawable?,
+    val name: CharSequence,
+    val packageName: String,
+)
+
+/**
+ * App-to-app consent content in the existing guarded permission window. [summary] is the single
+ * localized question (for example, "Allow Reader access to Library?"); no scope is inferred here.
+ * Uses the available host width with shared insets, and two stacked full-width actions.
+ */
+fun createNativeAppAccessPermissionDialog(
+    activity: Activity,
+    theme: ControlTheme,
+    requester: NativePermissionAppIdentity,
+    recipient: NativePermissionAppIdentity,
+    summary: CharSequence,
+    denyLabel: CharSequence,
+    allowLabel: CharSequence,
+    onDeny: () -> Unit,
+    onAllow: () -> Unit,
+    onCancel: () -> Unit,
+): NativePermissionDialog = NativePermissionDialog(NativePermissionWindow(
+    activity, theme.colors, null, "", summary, denyLabel, allowLabel,
+    onDeny = onDeny, onAllow = onAllow, onCancel = onCancel,
+    appearance = theme.appearance, recipe = theme.appearance.modals.permissionDialog,
+    appIdentities = requester to recipient,
+))
 
 /** A contained permission recipe; app identity, request text and authorization remain caller-owned. */
 data class NativePermissionDialogRecipe(
@@ -142,6 +173,7 @@ private class NativePermissionWindow(
     private val appearance: NativeUiAppearance = NativeUiAppearance.Default,
     private val recipe: NativePermissionDialogRecipe = appearance.modals.permissionDialog,
     showDragHandle: Boolean = false,
+    private val appIdentities: Pair<NativePermissionAppIdentity, NativePermissionAppIdentity>? = null,
 ) : NativePermissionPresentation {
     private val hostWindow = activity.window
     private val host = hostWindow.decorView
@@ -289,7 +321,9 @@ private class NativePermissionWindow(
     init {
         val body = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            val identity = LinearLayout(activity).apply {
+            val identity = appIdentities?.let { (requester, recipient) ->
+                appAccessIdentity(activity, requester, recipient)
+            } ?: LinearLayout(activity).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 if (icon != null) addView(ImageView(activity).apply {
                     setImageDrawable(icon)
@@ -303,7 +337,13 @@ private class NativePermissionWindow(
                 })
             }
             addView(identity, row())
-            addView(text(activity, summary, NativeTypographyRole.TITLE_LARGE, colors.ink, centered = true),
+            addView(text(activity, summary, NativeTypographyRole.TITLE_LARGE, colors.ink, centered = true).apply {
+                if (appIdentities != null) {
+                    isAccessibilityHeading = true
+                    // Announce the directional question before the two identity nodes.
+                    accessibilityTraversalBefore = (identity as ViewGroup).getChildAt(0).id
+                }
+            },
                 row(recipe.requestGapDp))
             if (scopeBody != null) addView(scopeBody, row(recipe.scopeGapDp))
             error.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -315,7 +355,23 @@ private class NativePermissionWindow(
             progress.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             progress.visibility = View.GONE
             addView(progress, row())
-            addView(NativeMergedActionLayout(activity, listOf(allow, deny), colors).asActionFooter(),
+            val decisions = if (appIdentities == null)
+                NativeMergedActionLayout(activity, listOf(allow, deny), colors).asActionFooter()
+            else FrameLayout(activity).apply {
+                setPadding(0, 0, 0,
+                    (NativeMergedActionLayout.ACTION_FOOTER_BOTTOM_PADDING_DP * density.density).roundToInt())
+                addView(NativeGroupLayout(activity, recipe.actionRadiusDp).apply {
+                    setSurfacePreset(colors.surfacePreset)
+                    setPalette(colors.surfaceContainerHigh, colors.border)
+                    listOf(allow, deny).forEachIndexed { index, button ->
+                        button.joinActionSurface()
+                        addRow(button, NativeGroupLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                            dividerTop = index > 0
+                        })
+                    }
+                }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+            addView(decisions,
                 row(recipe.scopeGapDp))
         }
         val handle = handleRuntime?.let {
@@ -355,6 +411,57 @@ private class NativePermissionWindow(
         bindActions()
     }
 
+    private fun appAccessIdentity(activity: Activity, requester: NativePermissionAppIdentity,
+        recipient: NativePermissionAppIdentity): View {
+        fun app(identity: NativePermissionAppIdentity) = LinearLayout(activity).apply {
+            id = View.generateViewId()
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            isScreenReaderFocusable = true
+            contentDescription = "${identity.name}, ${identity.packageName}"
+            addView(ImageView(activity).apply {
+                setImageDrawable(identity.icon)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(recipe.iconSizeDp), dp(recipe.iconSizeDp)))
+            addView(text(activity, identity.packageName, NativeTypographyRole.BODY_SMALL, colors.muted,
+                centered = true).apply {
+                // Package identifiers retain their spelling/direction even in an RTL presentation.
+                textDirection = View.TEXT_DIRECTION_LTR
+                breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
+                hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, row(recipe.identityGapDp))
+        }
+        val from = app(requester)
+        val to = app(recipient).apply { accessibilityTraversalAfter = from.id }
+        val arrow = object : NativeText(activity, colors.pageControls,
+            appearance.modals.typography.nativeTextStyle(NativeTypographyRole.TITLE_LARGE)) {
+            override fun onRtlPropertiesChanged(layoutDirection: Int) {
+                super.onRtlPropertiesChanged(layoutDirection)
+                text = if (layoutDirection == View.LAYOUT_DIRECTION_RTL) "\u2190" else "\u2192"
+            }
+        }.apply {
+            text = "\u2192"
+            gravity = Gravity.CENTER
+            textDirection = View.TEXT_DIRECTION_LTR
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        return LinearLayout(activity).apply {
+            id = View.generateViewId()
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            addView(from, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(arrow, LinearLayout.LayoutParams(WRAP_CONTENT, dp(recipe.iconSizeDp)).apply {
+                marginStart = dp(recipe.identityGapDp)
+                marginEnd = dp(recipe.identityGapDp)
+            })
+            addView(to, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+    }
+
     private fun text(activity: Activity, value: CharSequence, role: NativeTypographyRole, color: Int,
         centered: Boolean = false): NativeText {
         val style = appearance.modals.typography.nativeTextStyle(role)
@@ -382,7 +489,8 @@ private class NativePermissionWindow(
     private fun sizeWindow() {
         val frame = Rect().also(host::getWindowVisibleDisplayFrame)
         val available = minOf(host.width.takeIf { it > 0 } ?: frame.width(), frame.width().takeIf { it > 0 } ?: Int.MAX_VALUE)
-        val panelWidth = (available - dp(recipe.windowInsetDp * 2)).coerceIn(1, dp(recipe.maxWidthDp))
+        val insetWidth = (available - dp(recipe.windowInsetDp * 2)).coerceAtLeast(1)
+        val panelWidth = if (appIdentities != null) insetWidth else minOf(insetWidth, dp(recipe.maxWidthDp))
         val horizontalPaintSpace = if (edgeHost == null) 0
             else minOf(edgeBandPx, (available - panelWidth).coerceAtLeast(0) / 2)
         edgeHost?.setHorizontalPaintSpace(horizontalPaintSpace)

@@ -3,8 +3,12 @@ package smallthingz.ui.components
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Looper
 import android.view.Gravity
@@ -28,6 +32,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.util.ReflectionHelpers
+import smallthingz.ui.common.ControlTheme
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w360dp-h640dp-mdpi")
@@ -80,6 +86,179 @@ class NativePermissionDialogTest {
         panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST))
         panel.layout(0, 0, width, panel.measuredHeight)
+    }
+
+    private fun openAppAccess(activity: Activity, requesterPackage: String = "app.reader",
+        recipientPackage: String = "app.library", allowLabel: String = "Allow", denyLabel: String = "Deny") {
+        api = createNativeAppAccessPermissionDialog(activity, ControlTheme.resolve(activity, false),
+            NativePermissionAppIdentity(ColorDrawable(Color.BLUE), "Reader", requesterPackage),
+            NativePermissionAppIdentity(ColorDrawable(Color.GREEN), "Library", recipientPackage),
+            "Allow Reader full access to Library?", denyLabel, allowLabel,
+            { denies++ }, { allows++ }, { cancels++ })
+        api.showAtBottom()
+        dialog = ShadowDialog.getLatestDialog()
+        shadowOf(Looper.getMainLooper()).idle()
+        val decor = dialog.window!!.decorView
+        val attachInfo = ReflectionHelpers.getField<Any>(decor, "mAttachInfo")
+        ReflectionHelpers.setField(attachInfo, "mHasWindowFocus", true)
+        dialog.onWindowFocusChanged(true)
+    }
+
+    private fun assertFullWidthStack() {
+        val (deny, allow) = buttons()
+        assertEquals(allow.parent, deny.parent)
+        val group = allow.parent as ViewGroup
+        assertEquals(group.width, allow.width)
+        assertEquals(group.width, deny.width)
+        assertEquals(0, allow.left)
+        assertEquals(0, deny.left)
+        assertTrue(allow.bottom <= deny.top)
+        assertTrue(allow.height >= 48 && deny.height >= 48)
+        val footer = nodes(panel).filterIsInstance<ScrollView>().last()
+        assertEquals(footer.width, group.width)
+        assertTrue(footer.bottom <= panel.height)
+    }
+
+    /** Optional native-graphics host evidence; never emitted into source or claimed as device UI. */
+    private fun render(name: String) {
+        val directory = System.getProperty("nativePermissionDialog.renderDir") ?: return
+        val folder = File(directory)
+        check(folder.isDirectory || folder.mkdirs())
+        val bitmap = Bitmap.createBitmap(panel.width, panel.height, Bitmap.Config.ARGB_8888)
+        try {
+            panel.draw(Canvas(bitmap))
+            File(folder, "$name.png").outputStream().use {
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally { bitmap.recycle() }
+    }
+
+    private fun assertArrowCenteredOnIcons() {
+        val arrow = nodes(panel).filterIsInstance<TextView>().single {
+            it.text.toString() in listOf("\u2192", "\u2190")
+        }
+        val identityRow = arrow.parent as ViewGroup
+        val icons = nodes(identityRow).filterIsInstance<ImageView>()
+        assertEquals(2, icons.size)
+        val arrowCenter = (arrow.top + arrow.bottom) / 2f
+        for (icon in icons) {
+            val bounds = Rect(0, 0, icon.width, icon.height)
+            identityRow.offsetDescendantRectToMyCoords(icon, bounds)
+            assertEquals("arrow must align with the icon, not its wrapping package column",
+                bounds.exactCenterY(), arrowCenter, 0.5f)
+        }
+    }
+
+    @Test @Config(qualifiers = "w900dp-h900dp-mdpi")
+    fun appAccessUsesWideHostAndOneQuestionWithFullWidthStackedActions() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        openAppAccess(activity)
+        assertTrue("new recipe must not retain the legacy360dp cap", dialog.window!!.attributes.width > 360)
+        measure(dialog.window!!.attributes.width, 850)
+        assertFullWidthStack()
+        val visibleText = nodes(panel).filterIsInstance<TextView>().filter { it.visibility == View.VISIBLE }
+            .map { it.text.toString() }
+        assertEquals(listOf("app.reader", "\u2192", "app.library", "Allow Reader full access to Library?"), visibleText)
+        val question = label("Allow Reader full access to Library?")
+        val from = label("app.reader").parent as View
+        val to = label("app.library").parent as View
+        assertTrue(question.isAccessibilityHeading)
+        assertEquals(from.id, question.accessibilityTraversalBefore)
+        assertEquals(from.id, to.accessibilityTraversalAfter)
+        assertEquals("Reader, app.reader", from.contentDescription)
+        assertEquals("Library, app.library", to.contentDescription)
+        assertTrue(from.left < to.left)
+        assertEquals(2, nodes(panel).filterIsInstance<ImageView>().size)
+        assertTrue(nodes(panel).filterIsInstance<ImageView>().all {
+            it.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        })
+        render("app-access-wide")
+        api.dismiss()
+    }
+
+    @Test fun appAccessPhoneRenderKeepsBothActionsAcrossTheContentWidth() {
+        openAppAccess(Robolectric.buildActivity(Activity::class.java).setup().get())
+        measure(312, 580)
+        assertFullWidthStack()
+        assertTrue(panel.height <= 580)
+        render("app-access-phone")
+        try { assertArrowCenteredOnIcons() } finally { api.dismiss() }
+    }
+
+    @Test fun appAccessCompactLargeRtlWrapsPackagesAndKeepsIndependentActionViewport() {
+        val requester = "org.example.requester.with.a.very.long.package.identifier"
+        val recipient = "org.example.recipient.with.another.long.package.identifier"
+        val activity = Robolectric.buildActivity(LargeTypeActivity::class.java).setup().get()
+        val info = activity.applicationInfo
+        val previousFlags = info.flags
+        // The shared library has no application RTL declaration; model the consuming app's host.
+        info.flags = previousFlags or ApplicationInfo.FLAG_SUPPORTS_RTL
+        try {
+            openAppAccess(activity,
+                requester, recipient, "Allow this application", "Deny this request")
+            panel.layoutDirection = View.LAYOUT_DIRECTION_RTL
+            measure(232, 310)
+            assertEquals(View.LAYOUT_DIRECTION_RTL, panel.layoutDirection)
+            assertFullWidthStack()
+            val from = label(requester)
+            val to = label(recipient)
+            for (label in listOf(from, to)) {
+                assertEquals(View.TEXT_DIRECTION_LTR, label.textDirection)
+                assertTrue(label.lineCount > 1)
+                assertEquals(label.text.length, label.layout.getLineEnd(label.lineCount - 1))
+                assertEquals(0, label.layout.getEllipsisCount(label.lineCount - 1))
+                assertTrue(label.height >= label.layout.height)
+            }
+            assertTrue((from.parent as View).left > (to.parent as View).left)
+            assertEquals("\u2190", label("\u2190").text.toString())
+            val scrolls = nodes(panel).filterIsInstance<ScrollView>()
+            assertTrue(scrolls.first().bottom <= scrolls.last().top)
+            assertTrue(scrolls.first().canScrollVertically(1))
+            assertTrue(panel.height <= 310)
+            for (button in buttons()) {
+                val paragraph = checkNotNull(button.label.currentParagraph)
+                assertFalse(paragraph.didExceedMaxLines)
+                assertTrue(button.label.height + 1f >= paragraph.height)
+            }
+            render("app-access-compact-large-rtl")
+            assertArrowCenteredOnIcons()
+        } finally {
+            api.dismiss()
+            info.flags = previousFlags
+        }
+    }
+
+    @Test fun appAccessRetainsFocusBusyTerminalErrorAndSilentRetirementGuards() {
+        openAppAccess(Robolectric.buildActivity(Activity::class.java).setup().get())
+        measure(312, 580)
+        val (deny, allow) = buttons()
+        dialog.onWindowFocusChanged(false)
+        assertFalse(allow.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+        allow.performClick()
+        deny.performClick()
+        dialog.cancel()
+        assertEquals(listOf(0, 0, 0), listOf(allows, denies, cancels))
+        dialog.onWindowFocusChanged(true)
+        allow.performClick()
+        allow.performClick()
+        deny.performClick()
+        dialog.cancel()
+        assertEquals(listOf(1, 0, 0), listOf(allows, denies, cancels))
+        api.setAllowEnabled(false)
+        api.setError("Request expired")
+        api.setBusy(false)
+        measure(312, 580)
+        assertFalse(allow.isEnabled)
+        assertTrue(deny.isEnabled)
+        assertEquals(1, nodes(panel).filterIsInstance<TextView>().count {
+            it.visibility == View.VISIBLE && it.text.toString() == "Request expired"
+        })
+        allow.performClick()
+        assertEquals(1, allows)
+        api.dismiss()
+        dialog.cancel()
+        deny.performClick()
+        assertEquals(listOf(1, 0, 0), listOf(allows, denies, cancels))
     }
 
     @Test fun shortPromptWrapsAndUsesAnAccessibleCenteredWindow() {
