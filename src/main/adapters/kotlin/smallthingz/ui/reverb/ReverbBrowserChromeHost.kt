@@ -71,6 +71,14 @@ class ReverbBrowserChromeUndoNotice(context: Context, theme: ReverbTheme, messag
             setMargins(dp(12), 0, dp(12), dp(12) + bottomObstructionPx.coerceAtLeast(0))
         })
     }
+    fun updateBottomObstruction(bottomObstructionPx: Int) {
+        val placement = layoutParams as? FrameLayout.LayoutParams ?: return
+        val bottom = dp(12) + bottomObstructionPx.coerceAtLeast(0)
+        if (placement.bottomMargin != bottom) {
+            placement.bottomMargin = bottom
+            layoutParams = placement
+        }
+    }
     override fun close() {
         if (panelClosed) return
         super.close(); callback = null; button.close()

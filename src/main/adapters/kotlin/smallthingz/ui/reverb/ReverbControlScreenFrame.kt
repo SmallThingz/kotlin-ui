@@ -1,10 +1,9 @@
 package smallthingz.ui.reverb
 
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Path
 import android.os.Build
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -22,7 +21,7 @@ import kotlin.math.roundToInt
 /**
  * Retained Control page slots. The host owns routes, input admission and system-inset policy;
  * this frame owns their placement. Settings align to canonical section edges; the primary action
- * docks at the window bottom. No editor, transcript or permission content is recreated here.
+ * floats over the Home viewport. No editor, transcript or permission content is recreated here.
  *
  * Window-scoped: density/font/theme changes recreate the host, while viewport changes remeasure.
  */
@@ -50,6 +49,12 @@ class ReverbControlScreenFrame(
     val browserHost = FrameLayout(context)
     val content = FrameLayout(context)
     val primaryActionDock = ReverbBottomActionDock(context, theme, primaryAction)
+    private val transcriptSlot = FrameLayout(context).apply {
+        setPaddingRelative(controlsContent.paddingStart, controlsContent.paddingTop,
+            controlsContent.paddingEnd, controlsContent.paddingBottom)
+        addView(transcript, FrameLayout.LayoutParams(-1, -1))
+    }
+    private var footerList: ReverbCommandTranscriptList? = null
     private val transition = ReverbScreenTransition(content)
     private var pendingOnboarding: View? = onboarding
     private var onboardingHost: ReverbOnboardingScreenHost? = null
@@ -60,7 +65,6 @@ class ReverbControlScreenFrame(
     val isTransitionRunning: Boolean get() = transition.isRunning || onboardingHost?.isTransitionRunning == true
     private val backdrop = appearance.backdrops.attachPage(this, theme.palette) { ReverbTextSurface.invalidate(this) }
     private val statusBarProtection = ReverbDesign.statusBarProtection(context)
-    private val windowSurface = Path()
 
     init {
         orientation = VERTICAL
@@ -71,15 +75,22 @@ class ReverbControlScreenFrame(
         controls.addView(controlsContent)
         content.addView(browserHost, FrameLayout.LayoutParams(-1, -1))
         content.addView(controls, FrameLayout.LayoutParams(-1, -1))
-        // Padding belongs to the slot, not to the host's transcript implementation.
-        content.addView(FrameLayout(context).apply {
-            setPaddingRelative(controlsContent.paddingStart, controlsContent.paddingTop,
-                controlsContent.paddingEnd, controlsContent.paddingBottom)
-            addView(transcript, FrameLayout.LayoutParams(-1, -1))
-        }, FrameLayout.LayoutParams(-1, -1))
+        content.addView(transcriptSlot, FrameLayout.LayoutParams(-1, -1))
         content.addView(onboarding, FrameLayout.LayoutParams(-1, -1))
-        addView(content, LayoutParams(-1, 0, 1f))
-        addView(primaryActionDock, row())
+        val viewport = object : FrameLayout(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                // Resolve the actual wrapped button height before measuring either scrolling page.
+                val clearance = if (primaryActionDock.visibility == VISIBLE) {
+                    measureChildWithMargins(primaryActionDock, widthMeasureSpec, 0, heightMeasureSpec, 0)
+                    primaryActionDock.measuredHeight + safeInsets.bottom
+                } else 0
+                bindScrollClearance(clearance)
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }
+        viewport.addView(content, FrameLayout.LayoutParams(-1, -1))
+        viewport.addView(primaryActionDock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        addView(viewport, LayoutParams(-1, 0, 1f))
     }
 
     /** Opt in to the complete shared footer. Rebinding replaces presentation, not page state. */
@@ -114,41 +125,38 @@ class ReverbControlScreenFrame(
             (controls.parent as ViewGroup).removeView(controls)
             destination.addView(controls, if (value != null) 0 else 1,
                 FrameLayout.LayoutParams(-1, -1))
+            if (value == null) {
+                controlsContent.setPaddingRelative(dp(sections.sideInsetDp), dp(sections.stackedGapDp),
+                    dp(sections.sideInsetDp), dp(sections.trailingInsetDp))
+            } else controlsContent.setPaddingRelative(0, 0, 0, 0)
         }
         if (value != null) {
-            controlsContent.setPaddingRelative(0, 0, 0, 0)
             host.bind(value)
         } else {
             host.cancelTransition()
-            controlsContent.setPaddingRelative(dp(sections.sideInsetDp), dp(sections.stackedGapDp),
-                dp(sections.sideInsetDp), dp(sections.trailingInsetDp))
         }
         host.visibility = if (value != null) VISIBLE else GONE
     }
 
     fun closeOnboardingFooter() { onboardingHost?.close() }
 
-    // The retained page backdrop is opaque, but the Home dock gutters are window cutouts.
-    override fun isOpaque(): Boolean = false
+    private fun bindScrollClearance(clearance: Int) {
+        val trailing = dp(sections.trailingInsetDp)
+        if (controls.parent === content) controlsContent.setBottomPadding(trailing + clearance)
 
-    override fun draw(canvas: Canvas) {
-        val dock = primaryActionDock
-        if (dock.visibility != VISIBLE || dock.width == 0 || dock.height == 0) {
-            super.draw(canvas)
-            return
+        // Appearance rebinding can replace the transcript inside the retained slot.
+        val frame = transcriptSlot.getChildAt(0) as? ReverbCommandTranscriptFrame
+        val list = frame?.takeIf { clearance > 0 && it.visibility == VISIBLE }?.transcriptList
+        if (list !== footerList) {
+            footerList?.setHomeFooterHeight(0)
+            footerList = list
         }
-        windowSurface.rewind()
-        windowSurface.addRect(0f, 0f, width.toFloat(), dock.top.toFloat(), Path.Direction.CW)
-        dock.appendSurfacePath(windowSurface, dock.left.toFloat(), dock.top.toFloat())
-        val save = canvas.save()
-        try {
-            // Clip the background and foreground as well as children. Clipping only the dock
-            // exposes this frame's opaque backdrop instead of the compositor behind the window.
-            canvas.clipPath(windowSurface)
-            super.draw(canvas)
-        } finally {
-            canvas.restoreToCount(save)
-        }
+        list?.setHomeFooterHeight(trailing + clearance)
+        transcriptSlot.setBottomPadding(if (list == null) trailing else 0)
+    }
+
+    private fun View.setBottomPadding(bottom: Int) {
+        if (paddingBottom != bottom) setPaddingRelative(paddingStart, paddingTop, paddingEnd, bottom)
     }
 
     fun applySafeInsets(insets: Insets) {
@@ -163,7 +171,11 @@ class ReverbControlScreenFrame(
             paddingRight != safeInsets.right || paddingBottom != bottom) {
             setPadding(safeInsets.left, safeInsets.top, safeInsets.right, bottom)
         }
-        primaryActionDock.applySafeInsets(Insets.of(0, 0, 0, safeInsets.bottom))
+        val placement = primaryActionDock.layoutParams as FrameLayout.LayoutParams
+        if (placement.bottomMargin != safeInsets.bottom) {
+            placement.bottomMargin = safeInsets.bottom
+            primaryActionDock.layoutParams = placement
+        }
     }
 
     /** Call once after the host has bound route visibility. Equal/initial keys do not animate. */

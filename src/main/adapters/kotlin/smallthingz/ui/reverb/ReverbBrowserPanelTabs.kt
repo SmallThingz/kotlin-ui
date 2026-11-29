@@ -114,6 +114,8 @@ open class ReverbBrowserPanelTabs<Key : Any>(context: Context, private var theme
     private var columns = 1
     private var cardWidth = 0
     private var cardViewportHeight: Int? = null
+    private var safeInsets = Insets.NONE
+    private var floatingClearance = 0
     private val grid = GridLayout(context).apply { setPadding(spacing, spacing, spacing, spacing) }
     private val scroll = object : ScrollView(context) {
         override fun dispatchDragEvent(event: DragEvent): Boolean {
@@ -135,8 +137,8 @@ open class ReverbBrowserPanelTabs<Key : Any>(context: Context, private var theme
             return handled
         }
         override fun onMeasure(w: Int, h: Int) {
-            // LinearLayout has already allocated the top bar and inset-owning footer. A grid
-            // row may use this remaining viewport; further rows still scroll normally.
+            // The viewport extends behind New Tab. Only the scroll child's tail reserves the
+            // measured floating action, so the last row can scroll completely above it.
             val available = if (MeasureSpec.getMode(h) == MeasureSpec.UNSPECIFIED) null else
                 (MeasureSpec.getSize(h) - paddingTop - paddingBottom - grid.paddingTop -
                     grid.paddingBottom - 2 * (spacing / 2)).coerceAtLeast(0)
@@ -162,6 +164,30 @@ open class ReverbBrowserPanelTabs<Key : Any>(context: Context, private var theme
         addView(grid, FrameLayout.LayoutParams(-1, -2))
     }
     private val footer = ReverbBottomActionDock(context, theme, newTab)
+    private val content = object : FrameLayout(context) {
+        override fun onMeasure(w: Int, h: Int) {
+            // Preserve the dock's wrapped label, side gutters and actual target height. Insets
+            // position it above navigation rather than extending its paint into that region.
+            footer.measure(w, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            floatingClearance = safeInsets.bottom + if (footer.visibility == VISIBLE)
+                footer.measuredHeight else 0
+            val tail = spacing + floatingClearance
+            if (grid.paddingBottom != tail) grid.setPadding(spacing, spacing, spacing, tail)
+            scroll.measure(w, h)
+            setMeasuredDimension(scroll.measuredWidth, scroll.measuredHeight)
+        }
+
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            scroll.layout(0, 0, width, height)
+            val bottom = height - safeInsets.bottom
+            footer.layout(0, bottom - footer.measuredHeight, width, bottom)
+        }
+    }.apply {
+        // The dock already rejects its transparent gutters/corners. With no separate footer
+        // row behind it, those touches and pixels belong to the underlying scroll content.
+        addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        addView(footer, FrameLayout.LayoutParams(-1, -2))
+    }
     private val toolbar = browserPanelToolbar(context, theme, back, heading, Space(context))
 
     /** Retain keyed cards, previews, order, scroll and independent accessibility/keyboard focus. */
@@ -188,8 +214,7 @@ open class ReverbBrowserPanelTabs<Key : Any>(context: Context, private var theme
         ViewCompat.setAccessibilityPaneTitle(this, title)
         ViewCompat.setAccessibilityHeading(heading, true)
         addView(toolbar, LayoutParams(-1, -2))
-        addView(scroll, LayoutParams(-1, 0, 1f))
-        addView(footer, LayoutParams(-1, -2))
+        addView(content, LayoutParams(-1, 0, 1f))
     }
     private fun newTabRequested() {
         if (!panelClosed && newTab.browserPanelAdmitsInput() && !panelClosed)
@@ -197,9 +222,18 @@ open class ReverbBrowserPanelTabs<Key : Any>(context: Context, private var theme
     }
     fun focusBackAction() { if (!back.accessibilityAction.requestFocus()) requestFocus() }
     val scrollPosition: Int get() = scroll.scrollY
-    val footerHeight: Int get() = footer.height
-    /** Remaining safe insets only: the footer includes the full bottom inset in footerHeight. */
-    fun applySafeInsets(insets: Insets) { if (!panelClosed) footer.applySafeInsets(insets) }
+    /** Bottom obstruction for existing overlay consumers; no separate footer row is allocated. */
+    val footerHeight: Int get() = floatingClearance
+    /** Remaining safe insets only. The scroll viewport itself keeps its full height. */
+    fun applySafeInsets(insets: Insets) {
+        if (panelClosed) return
+        val next = Insets.of(insets.left.coerceAtLeast(0), 0, insets.right.coerceAtLeast(0),
+            insets.bottom.coerceAtLeast(0))
+        if (next == safeInsets) return
+        safeInsets = next
+        footer.applySafeInsets(Insets.of(next.left, 0, next.right, 0))
+        requestLayout()
+    }
     /** Current preview bounds in this panel, for anchored presentation and geometry consumers. */
     fun tabPreviewBounds(key: Key): Rect? = cards[key]?.preview?.let { preview ->
         Rect(0, 0, preview.width, preview.height).also { offsetDescendantRectToMyCoords(preview, it) }

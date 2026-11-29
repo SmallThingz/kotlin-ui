@@ -4,8 +4,10 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.view.View
+import android.widget.AbsListView
 import android.widget.FrameLayout
 import android.widget.ListView
+import android.widget.Space
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
@@ -27,6 +29,29 @@ open class ReverbCommandTranscriptList(
     private val beforeViewportLayout: () -> Unit = {},
     private val afterViewportLayout: () -> Unit = {},
 ) : ListView(context) {
+    private var homeFooter: Space? = null
+
+    /** Scrollable space after the last command for Home tail alignment and expanded-row reveal. */
+    val homeTranscriptTrailingSpacePx: Int get() = homeFooter?.layoutParams?.height ?: 0
+
+    internal fun setHomeFooterHeight(heightPx: Int) {
+        if (heightPx == homeTranscriptTrailingSpacePx) return
+        val footer = homeFooter
+        if (heightPx == 0) {
+            homeFooter = null
+            footer?.let(::removeFooterView)
+        } else if (footer == null) {
+            val space = Space(context).apply {
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                layoutParams = AbsListView.LayoutParams(AbsListView.LayoutParams.MATCH_PARENT, heightPx)
+            }
+            homeFooter = space
+            addFooterView(space, null, false)
+        } else {
+            footer.layoutParams = footer.layoutParams.apply { height = heightPx }
+        }
+    }
+
     init {
         divider = null
         dividerHeight = 0
@@ -49,6 +74,7 @@ open class ReverbCommandTranscriptFrame(
     list: ReverbCommandTranscriptList,
     emptyLabel: String,
 ) : FrameLayout(context) {
+    internal val transcriptList = list
     private val empty = ReverbCommandNotice(context, theme).apply { bind(emptyLabel) }
     private var runtime: NativeModalWindowRuntime? = null
     private var lifecycle: Lifecycle? = null
