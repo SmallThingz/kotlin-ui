@@ -16,7 +16,7 @@ class GalleryEditorActionRail(context: Context) : HorizontalScrollView(context) 
         isSmoothScrollingEnabled = false
         isHorizontalScrollBarEnabled = true
         isScrollbarFadingEnabled = false
-        scrollBarStyle = SCROLLBARS_INSIDE_OVERLAY
+        scrollBarStyle = SCROLLBARS_INSIDE_INSET
         isHorizontalFadingEdgeEnabled = true
         setFadingEdgeLength((12f * resources.displayMetrics.density).roundToInt())
         accessibilityDelegate = object : View.AccessibilityDelegate() {
@@ -41,6 +41,27 @@ class GalleryEditorActionRail(context: Context) : HorizontalScrollView(context) 
                 return true
             }
         }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val content = getChildAt(0)
+        if (content == null || content.visibility == GONE ||
+            MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+        // MATCH_PARENT content must not consume the scrollbar's reserved strip. First
+        // measure its natural height, including scaled Compare text and full action targets.
+        measureChildWithMargins(content, widthMeasureSpec, 0,
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), 0)
+        val margins = content.layoutParams as MarginLayoutParams
+        val desiredHeight = maxOf(suggestedMinimumHeight, content.measuredHeight +
+            margins.topMargin + margins.bottomMargin + paddingTop + paddingBottom)
+        val resolvedHeight = resolveSizeAndState(desiredHeight, heightMeasureSpec, 0)
+        super.onMeasure(widthMeasureSpec,
+            MeasureSpec.makeMeasureSpec(resolvedHeight and MEASURED_SIZE_MASK, MeasureSpec.EXACTLY))
+        setMeasuredDimension(measuredWidthAndState,
+            resolvedHeight or (measuredHeightAndState and MEASURED_STATE_MASK))
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
