@@ -4,6 +4,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import smallthingz.ui.components.NativePageTransition
 
@@ -27,8 +28,9 @@ class InjectMainSettingsMotion(
 ) : AutoCloseable {
     var progress: Float = 0f
         private set
-    val isRunning: Boolean get() = animator != null || previewing
+    val isRunning: Boolean get() = animator != null || pendingStart != null || previewing
     private var animator: ValueAnimator? = null
+    private var pendingStart: PendingStart? = null
     private var generation = 0L
     private var previewing = false
     private var previewStart = 1f
@@ -102,6 +104,7 @@ class InjectMainSettingsMotion(
 
     private fun retire() {
         ++generation
+        clearPendingStart()
         previewing = false
         previewCommitted = null
         val previous = animator
@@ -118,12 +121,67 @@ class InjectMainSettingsMotion(
         val expected = generation
         place()
         if (progress == target || !canAnimate()) {
-            progress = target
-            place()
-            // No state is written after the callback: it may close or start another route.
-            if (!closed && generation == expected) onFinished()
+            finishAt(target, expected, onFinished)
             return
         }
+        // A laid-out viewport can still contain newly attached, unmeasured Settings content.
+        // Keep the current pose until its normal traversal, without cancelling any drawing.
+        if (viewport.isLayoutRequested) {
+            val pending = PendingStart(target, expected, onFinished, viewport.viewTreeObserver)
+            pendingStart = pending
+            pending.observer.addOnPreDrawListener(pending)
+            viewport.addOnAttachStateChangeListener(pending)
+            return
+        }
+        startAnimator(target, expected, onFinished)
+    }
+
+    private fun finishAt(target: Float, expected: Long, onFinished: () -> Unit) {
+        progress = target
+        place()
+        // No state is written after the callback: it may close or start another route.
+        if (!closed && generation == expected) onFinished()
+    }
+
+    private fun clearPendingStart() {
+        val pending = pendingStart
+        pendingStart = null
+        if (pending != null) {
+            if (pending.observer.isAlive) pending.observer.removeOnPreDrawListener(pending)
+            viewport.removeOnAttachStateChangeListener(pending)
+        }
+    }
+
+    private inner class PendingStart(
+        val target: Float,
+        val expected: Long,
+        val onFinished: () -> Unit,
+        val observer: ViewTreeObserver,
+    ) : ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+        private fun current() = !closed && generation == expected && pendingStart === this
+
+        override fun onPreDraw(): Boolean {
+            if (!current()) return true
+            place()
+            if (!current()) return true
+            val available = canAnimate()
+            if (available && viewport.isLayoutRequested) return true
+            clearPendingStart()
+            if (!available || progress == target) finishAt(target, expected, onFinished)
+            else startAnimator(target, expected, onFinished)
+            return true
+        }
+
+        override fun onViewAttachedToWindow(view: View) = Unit
+
+        override fun onViewDetachedFromWindow(view: View) {
+            if (!current()) return
+            clearPendingStart()
+            finishAt(target, expected, onFinished)
+        }
+    }
+
+    private fun startAnimator(target: Float, expected: Long, onFinished: () -> Unit) {
         val next = ValueAnimator.ofFloat(progress, target).apply {
             duration = NativePageTransition.DURATION_MILLIS
             interpolator = NativePageTransition.panelInterpolator()
