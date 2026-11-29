@@ -22,3 +22,5 @@ typealias InjectSheetActions = smallthingz.ui.inject.InjectSheetActions
 typealias InjectTitledTopBarLayout = smallthingz.ui.inject.InjectTitledTopBarLayout
 typealias InjectMainLayout = smallthingz.ui.inject.InjectMainLayout
 typealias InjectMainSettingsMotion = smallthingz.ui.inject.InjectMainSettingsMotion
+typealias InjectThemeSelector = smallthingz.ui.reverb.settings.ReverbThemeSelector
+typealias InjectSelectionTopBarLayout = smallthingz.ui.reverb.ReverbSelectionTopBarLayout
