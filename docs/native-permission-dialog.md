@@ -42,6 +42,22 @@ An accepted Deny or Allow sets busy before invoking its callback, preventing dup
 
 Pointer gestures are rejected after full or partial obscuration, and focus transitions retire pending input. Pointer, keyboard and accessibility decisions require current window ownership. The host owns the secure-window flag, scope state and any asynchronous operation lifetime.
 
+## App-to-app access
+
+`createNativeAppAccessPermissionDialog` in `smallthingz.ui.components` accepts the same Activity,
+`ControlTheme`, localized question (`summary`), decision labels and callbacks, with `requester` and
+`recipient` supplied as `NativePermissionAppIdentity(icon, name, packageName)`. Resolve both identities
+in the caller; the component neither discovers applications nor determines authorization scope.
+
+The normal content is two icons and wrapping package identifiers separated by a directional arrow,
+then the single caller-supplied question. App names are available to accessibility and belong in that
+question, without repeated visible labels. The arrow follows the presentation direction; package
+identifiers remain LTR. This entry point uses the host's available width minus shared window insets,
+without the legacy 360 dp cap. Allow and Deny each occupy a full content-width row in a vertical group.
+It returns the same `NativePermissionDialog`, retaining its focus, busy, cancellation, error and
+retirement semantics. Existing constructors and their layouts are unchanged. Use `showAtBottom()`
+for a bottom presentation, as with the existing API.
+
 ## Layout references and vendoring
 
 Shizuku's confirmation layout centers a decorative icon and permission question above its decisions. Dhizuku's request Activity shows the requesting app's icon and label in a centered alert. This independent Android View implementation draws on those layouts. [Shizuku confirmation layout](https://github.com/RikkaApps/Shizuku/blob/b844bc491f1790c72328e1a8e5b2349f8978f0ea/manager/src/main/res/layout/confirmation_dialog.xml) and [Dhizuku request Activity](https://github.com/iamr0s/Dhizuku/blob/bb933067e8b8510d01d4f6bbf4abe55b11139450/app/src/main/java/com/rosan/dhizuku/ui/activity/RequestPermissionActivity.kt)
@@ -56,3 +72,8 @@ Run the opt-in Robolectric suite from the standalone library root. The host suit
 ./gradlew -I tests/permission-dialog/host.gradle testDebugUnitTest \
   --tests smallthingz.ui.components.NativePermissionDialogTest
 ```
+
+Optionally pass `-DnativePermissionDialog.renderDir=/absolute/output/directory` to that invocation.
+The native-graphics app-access tests write wide, phone-width and compact large-font RTL PNGs there,
+alongside their geometry assertions. They render the real shared view tree with placeholder icons;
+these are host fixtures, not physical-device evidence. No image files are committed.

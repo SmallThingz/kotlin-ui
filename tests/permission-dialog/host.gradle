@@ -8,6 +8,8 @@ gradle.beforeProject { project ->
             maxParallelForks = 1
             maxHeapSize = '640m'
             systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+            def renderDirectory = System.getProperty('nativePermissionDialog.renderDir')
+            if (renderDirectory != null) systemProperty 'nativePermissionDialog.renderDir', renderDirectory
         }
     }
 }
