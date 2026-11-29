@@ -2,6 +2,7 @@ package smallthingz.ui.gallery
 
 import android.content.Context
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RotateDrawable
 import smallthingz.ui.components.NativeChoiceColor
 import smallthingz.ui.components.NativeActionSheetStyle
@@ -74,6 +75,24 @@ object GalleryDesign {
         iconSizeDp = 20,
         radiusDp = appearance.toolbars.action.radiusDp, showLabel = false,
     )
+    /** A menu cue distinguishes the editor's tool chooser from a direct adjustment action. */
+    val editorToolMenuButtonStyle = libraryActionButtonStyle.copy(
+        iconSizeDp = libraryActionButtonStyle.iconSizeDp + 12,
+    )
+
+    /** Fresh vector drawables keep shared button tint/state and native relative RTL bounds. */
+    fun editorToolMenuIcon(context: Context, tools: Drawable, arrow: Drawable): Drawable {
+        val density = context.resources.displayMetrics.density
+        fun px(dp: Int) = (dp * density + .5f).toInt()
+        val size = editorToolMenuButtonStyle.iconSizeDp
+        val toolSize = libraryActionButtonStyle.iconSizeDp
+        val arrowSize = size - toolSize
+        return LayerDrawable(arrayOf(tools, arrow)).apply {
+            paddingMode = LayerDrawable.PADDING_MODE_STACK
+            setLayerInsetRelative(0, 0, px((size - toolSize) / 2), px(arrowSize), px((size - toolSize) / 2))
+            setLayerInsetRelative(1, px(toolSize), px((size - arrowSize) / 2), 0, px((size - arrowSize) / 2))
+        }
+    }
     /** Secondary library tools retain the existing labelled 48dp targets. */
     val libraryUtilityActionRecipe = appearance.buttons.neutralText.copy(
         surface = NativeMaterialButtonStyle(horizontalPaddingDp = 6, minimumWidthDp = 48,
