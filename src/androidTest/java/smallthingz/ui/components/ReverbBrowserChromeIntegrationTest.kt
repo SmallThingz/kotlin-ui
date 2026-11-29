@@ -351,9 +351,20 @@ class ReverbBrowserChromeIntegrationTest {
                     val notice = ReverbBrowserChromeUndoNotice(context, theme, "The tab was closed",
                         "Restore the previously closed tab") {}
                     notice.attachToContentHost(view.pageHost, 0)
-                    notice.measure(View.MeasureSpec.makeMeasureSpec((pixels - 24 * theme.density.density).toInt(), View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(view.height, View.MeasureSpec.AT_MOST))
-                    notice.layout(0, 0, notice.measuredWidth, notice.measuredHeight)
+                    fun layoutNotice() = with(view.pageHost) {
+                        measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                        layout(left, top, right, bottom)
+                    }
+                    layoutNotice()
+                    val originalBottom = notice.bottom
+                    val actionHeight = (48 * theme.density.density).toInt()
+                    notice.updateBottomObstruction(actionHeight)
+                    layoutNotice()
+                    assertEquals("Undo moves above the floating action", originalBottom - actionHeight, notice.bottom)
+                    notice.updateBottomObstruction(0)
+                    layoutNotice()
+                    assertEquals(originalBottom, notice.bottom)
                     val noticeRow = notice.descendants().filterIsInstance<ReverbBrowserPanelSettingRow>().single()
                     assertTrue(noticeRow.titleView.measuredWidth > 0)
                     val undo = notice.descendants().filterIsInstance<NativeButtonTouchTarget>().single()
