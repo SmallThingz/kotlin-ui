@@ -53,7 +53,13 @@ data class NativeMaterialButtonStyle(
     val assignedSize: Boolean = false,
     val alignContentStart: Boolean = false,
     val showLabel: Boolean = true,
-)
+    val focusOutlineColor: Int? = null,
+    val focusOutlineWidthDp: Float = 2f,
+) {
+    init {
+        require(focusOutlineWidthDp.isFinite() && focusOutlineWidthDp >= 0f)
+    }
+}
 
 open class NativeMaterialButtonView private constructor(
     context: Context,
@@ -93,6 +99,12 @@ open class NativeMaterialButtonView private constructor(
     private var action = onClick
     private var closed = false
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val focusOutlinePaint = style.focusOutlineColor?.takeIf { style.focusOutlineWidthDp > 0f }?.let {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = it
+            this.style = Paint.Style.STROKE
+        }
+    }
     internal val sampledContainerColor: Int get() = paint.color
     internal val sampledContainerGrainIntensity: Float get() = grainIntensity
     /** Also publishes preset-only changes, even before the first color bind. */
@@ -455,6 +467,26 @@ open class NativeMaterialButtonView private constructor(
         drawButtonOverlay(canvas, clipPath)
     }
     protected open fun drawButtonOverlay(canvas: Canvas, clip: Path) = Unit
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        val outline = focusOutlinePaint ?: return
+        if (closed || !isEnabled || !isFocused || !hasWindowFocus()) return
+        val stroke = min(style.focusOutlineWidthDp * layoutDensity, min(width, height).toFloat())
+        if (stroke <= 0f) return
+        val inset = stroke / 2f
+        val corner = (radius(width, height) - inset).coerceAtLeast(0f)
+        outline.strokeWidth = stroke
+        canvas.drawRoundRect(inset, inset, width - inset, height - inset, corner, corner, outline)
+    }
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        // State callbacks may precede subclass initialization.
+        if (inputReady && focusOutlinePaint != null) invalidate()
+    }
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (inputReady && focusOutlinePaint != null) invalidate()
+    }
     fun cancelInput() = input.cancel()
     override fun createAccessibilityNodeInfo(): AccessibilityNodeInfo? =
         if (mergedRowAccessibility.isNodePresent()) super.createAccessibilityNodeInfo() else null
