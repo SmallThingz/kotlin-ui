@@ -36,11 +36,14 @@ class GalleryBoundedDialogLayout(
             // Accessibility focus can differ from keyboard focus; reveal it without moving either.
             // Only mounted views are visited, never adapter items or offscreen rows.
             val focused = accessibilityFocus(panel) ?: findFocus()?.takeIf { it !== this && it.isShown }
-            val bounds = focused?.let { view ->
-                Rect(0, 0, view.width, view.height).also { panel.offsetDescendantRectToMyCoords(view, it) }
+            // Text controls can scroll their own content. Both coordinate conversions
+            // below expect content bounds, including the descendant's scroll offset.
+            val drawingBounds = focused?.let { view -> Rect().also(view::getDrawingRect) }
+            val bounds = drawingBounds?.let { drawing ->
+                Rect(drawing).also { panel.offsetDescendantRectToMyCoords(checkNotNull(focused), it) }
             }
             if (focused != null && (previousGeometry != geometry || previousFocus !== focused || previousFocusBounds != bounds)) {
-                focused.requestRectangleOnScreen(Rect(0, 0, focused.width, focused.height), true)
+                focused.requestRectangleOnScreen(Rect(checkNotNull(drawingBounds)), true)
             }
             previousGeometry = geometry
             previousFocus = focused
