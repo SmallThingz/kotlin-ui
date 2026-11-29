@@ -157,7 +157,6 @@ open class NativeSettingsRow(
         valueView.importantForAccessibility = labelImportance
         contentDescription = if (onClick == null) null else
             listOfNotNull(title, detail?.takeUnless { it.isEmpty() }, value?.takeUnless { it.isEmpty() }).joinToString(", ")
-        requestLayout()
     }
 
     /** Replaces the text detail with caller-owned content below the title. Pass null to restore it. */
