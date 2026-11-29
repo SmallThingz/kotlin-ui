@@ -150,8 +150,9 @@ public class FloatingActionOverlayHostTest {
             for (int i = 0; i < 12; i++) tabs.add(new ReverbBrowserPanelTab<>("tab" + i, "Page " + i, null, preview, null, i == 0, "Current", "Close " + i, true));
             panel.bindTabs("12 tabs", tabs); panel.applySafeInsets(Insets.of(0, 0, 0, 31));
             if (font == 2f) panel.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-            root.addView(panel, new FrameLayout.LayoutParams(-1, -1)); activity.setContentView(root);
+            root.addView(panel, new FrameLayout.LayoutParams(-1, -1));
             int width = font == 2f ? 320 : 380, height = font == 2f ? 600 : 720;
+            activity.setContentView(root, new ViewGroup.LayoutParams(width, height));
             Runnable place = () -> place(root, width, height);
             try {
                 ScrollView scroll = descendants(panel, ScrollView.class).get(0);
@@ -166,19 +167,25 @@ public class FloatingActionOverlayHostTest {
                 assertEquals(height - 31, relative(root, dock).bottom);
                 scroll.scrollTo(0, 300); place.run();
                 verifyPaint(root, dock, "tabs-middle-font" + font);
-                int[] downs = {0}; scroll.setOnTouchListener((v, e) -> { if (e.getActionMasked() == MotionEvent.ACTION_DOWN) downs[0]++; return false; });
                 Rect action = relative(root, dock.getAction());
-                tap(root, action.left - 3f, action.exactCenterY());
-                assertEquals("New Tab gutter routes into ScrollView", 1, downs[0]);
+                int beforeGutterDrag = scroll.getScrollY();
+                dragUp(root, action.left - 3f, action.exactCenterY());
+                assertTrue("Root gutter drag scrolls actual underlying viewport", scroll.getScrollY() > beforeGutterDrag);
                 assertFalse(calls.contains("NEW"));
                 tap(root, action.exactCenterX(), action.exactCenterY());
                 assertEquals(1, calls.stream().filter("NEW"::equals).count());
-                scroll.setOnTouchListener(null); end(scroll, place);
+                end(scroll, place);
                 ReverbBrowserPanelSettingRow last = descendants(panel, ReverbBrowserPanelSettingRow.class).stream()
                     .filter(r -> "Page 11".contentEquals(r.getTitleView().getText())).findFirst().orElseThrow();
                 View card = last; while (card.getParent() != grid) card = (View) card.getParent();
                 assertClear(root, card, dock.getAction(), scroll);
+                int terminalScroll = scroll.getScrollY();
+                Rect terminalBounds = relative(root, card);
                 save(root, "tabs-last-font" + font + ".png");
+                assertEquals("Rendering does not advance an outstanding scroll animation", terminalScroll, scroll.getScrollY());
+                assertEquals("Last card bounds unchanged by actual draw", terminalBounds, relative(root, card));
+                System.out.println("FINAL_CARD font=" + font + " scroll=" + terminalScroll + " bounds=" + terminalBounds);
+                assertClear(root, card, dock.getAction(), scroll);
             } finally { panel.close(); controller.pause().stop().destroy(); preview.recycle(); }
         }
     }
@@ -204,7 +211,7 @@ public class FloatingActionOverlayHostTest {
             scroll.setVisibility(running ? View.GONE : View.VISIBLE); transcript.setVisibility(running ? View.VISIBLE : View.GONE);
             frame.showPrimaryAction(false); frame.applySafeInsets(Insets.of(11, 19, 23, inset));
             dock = frame.getPrimaryActionDock(); root.addView(frame, new FrameLayout.LayoutParams(-1, -1));
-            activity.setContentView(root); controller.windowFocusChanged(true);
+            activity.setContentView(root, new ViewGroup.LayoutParams(width, height)); controller.windowFocusChanged(true);
             if (font == 2f) frame.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         }
         void place() { FloatingActionOverlayHostTest.place(root, width, height); }
@@ -231,7 +238,15 @@ public class FloatingActionOverlayHostTest {
     }
     private static Context configured(Activity a, float font) { Configuration c = new Configuration(a.getResources().getConfiguration()); c.fontScale = font; c.densityDpi = 160; return a.createConfigurationContext(c); }
     private static void assertViewport(Rect absent, Rect present, int bottom) { assertEquals(absent.left, present.left); assertEquals(absent.right, present.right); assertEquals(absent.top, present.top); assertTrue("Overlay must not steal viewport height", present.height() >= absent.height()); assertEquals(bottom, present.bottom); }
-    private static void assertClear(ViewGroup root, View last, View button, View viewport) { Rect r = relative(root, last), b = relative(root, button), v = relative(root, viewport); assertTrue("Entire final content visible " + r + " viewport=" + v, r.top >= v.top && r.bottom <= v.bottom); assertTrue("Final content clears floating action " + r + " action=" + b, r.bottom < b.top); }
+    private static void assertClear(ViewGroup root, View last, View button, View viewport) {
+        Rect contentBounds = relative(root, last);
+        Rect actionBounds = relative(root, button);
+        Rect viewportBounds = relative(root, viewport);
+        assertTrue("Entire final content visible " + contentBounds + " viewport=" + viewportBounds,
+                contentBounds.top >= viewportBounds.top && contentBounds.bottom <= viewportBounds.bottom);
+        assertTrue("Final content clears floating action " + contentBounds + " action=" + actionBounds,
+                contentBounds.bottom < actionBounds.top);
+    }
     private static void end(ScrollView scroll, Runnable place) { for (int i = 0; i < 200 && scroll.canScrollVertically(1); i++) { scroll.scrollBy(0, Math.max(1, scroll.getHeight() / 3)); place.run(); } assertFalse("Manual ScrollView terminal", scroll.canScrollVertically(1)); }
     private static void place(View root, int width, int height) { for (int i = 0; i < 3; i++) { root.measure(exact(width), exact(height)); root.layout(0, 0, width, height); } }
     private static void verifyPaint(ViewGroup root, NativeBottomActionDock dock, String name) throws Exception {
@@ -249,8 +264,66 @@ public class FloatingActionOverlayHostTest {
     private static Bitmap render(View root) { Bitmap b = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888); root.draw(new Canvas(b)); return b; }
     private static void save(View root, String name) throws Exception { Bitmap b = render(root); try { write(b, name); } finally { b.recycle(); } }
     private static void write(Bitmap b, String name) throws Exception { String dir = System.getProperty("floating.test.output"); assertNotNull("Run-owned image output required", dir); try (FileOutputStream out = new FileOutputStream(new File(dir, name))) { assertTrue(b.compress(Bitmap.CompressFormat.PNG, 100, out)); } }
-    private static void tap(View root, float x, float y) { long t = SystemClock.uptimeMillis(); for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) { MotionEvent.PointerProperties p = new MotionEvent.PointerProperties(); p.id = 0; p.toolType = MotionEvent.TOOL_TYPE_FINGER; MotionEvent.PointerCoords c = new MotionEvent.PointerCoords(); c.x=x; c.y=y; c.pressure=1; c.size=1; MotionEvent e=MotionEvent.obtain(t,SystemClock.uptimeMillis(),action,1,new MotionEvent.PointerProperties[]{p},new MotionEvent.PointerCoords[]{c},0,0,1,1,0,0,InputDevice.SOURCE_TOUCHSCREEN,0); try { root.dispatchTouchEvent(e); } finally { e.recycle(); } } Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16)); }
+    private static void tap(View root, float x, float y) {
+        long down = SystemClock.uptimeMillis();
+        sendFinger(root, down, MotionEvent.ACTION_DOWN, x, y);
+        sendFinger(root, down, MotionEvent.ACTION_UP, x, y);
+        frame(root);
+    }
+
+    private static void dragUp(View root, float x, float y) {
+        long down = SystemClock.uptimeMillis();
+        // Cancellation finishes this pass-through probe without starting a fling that could
+        // move the viewport during the subsequent manual terminal-clearance render.
+        int[] actions = { MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL };
+        for (int i = 0; i < actions.length; i++) {
+            sendFinger(root, down, actions[i], x, y - Math.min(i, 2) * 70f);
+            frame(root);
+        }
+    }
+
+    private static void sendFinger(View root, long down, int action, float x, float y) {
+        MotionEvent.PointerProperties pointer = new MotionEvent.PointerProperties();
+        pointer.id = 0;
+        pointer.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerCoords coordinates = new MotionEvent.PointerCoords();
+        coordinates.x = x;
+        coordinates.y = y;
+        coordinates.pressure = 1;
+        coordinates.size = 1;
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
+                new MotionEvent.PointerProperties[] { pointer },
+                new MotionEvent.PointerCoords[] { coordinates }, 0, 0, 1, 1, 0, 0,
+                InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            assertInputHost(root);
+            root.dispatchTouchEvent(event);
+            assertInputHost(root);
+        } finally {
+            event.recycle();
+        }
+    }
+
+    private static void frame(View root) {
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16));
+        assertInputHost(root);
+    }
+
+    private static void assertInputHost(View root) {
+        assertEquals("Fixed host width at dispatch", root.getLayoutParams().width, root.getWidth());
+        assertEquals("Fixed host height at dispatch", root.getLayoutParams().height, root.getHeight());
+        assertTrue("Owned host window focused at dispatch", root.hasWindowFocus());
+    }
     private static int exact(int n) { return View.MeasureSpec.makeMeasureSpec(n, View.MeasureSpec.EXACTLY); }
-    private static Rect relative(ViewGroup root, View child) { Rect r = new Rect(0,0,child.getWidth(),child.getHeight()); root.offsetDescendantRectToMyCoords(child,r); return r; }
+    private static Rect relative(ViewGroup root, View child) {
+        int[] rootLocation = new int[2];
+        int[] childLocation = new int[2];
+        root.getLocationInWindow(rootLocation);
+        child.getLocationInWindow(childLocation);
+        int left = childLocation[0] - rootLocation[0];
+        int top = childLocation[1] - rootLocation[1];
+        return new Rect(left, top, left + child.getWidth(), top + child.getHeight());
+    }
     private static <T> List<T> descendants(View root, Class<T> type) { List<T> out=new ArrayList<>(); if(type.isInstance(root))out.add(type.cast(root)); if(root instanceof ViewGroup)for(int i=0;i<((ViewGroup)root).getChildCount();i++)out.addAll(descendants(((ViewGroup)root).getChildAt(i),type)); return out; }
 }
