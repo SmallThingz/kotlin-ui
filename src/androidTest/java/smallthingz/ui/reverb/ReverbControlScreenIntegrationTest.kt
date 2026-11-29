@@ -259,13 +259,19 @@ class ReverbControlScreenIntegrationTest {
                 f.measure(widthDp = width, heightDp = height)
                 val dock = f.frame.primaryActionDock
                 val withAction = contentBounds()
+                val dockBounds = Rect(0, 0, dock.width, dock.height).also {
+                    f.frame.offsetDescendantRectToMyCoords(dock, it)
+                }
                 assertTrue(dock.height >= f.dp(48))
-                assertEquals(31, dock.safeBottomInset)
+                assertEquals("Navigation space is outside the floating action", 0, dock.safeBottomInset)
                 assertEquals(0, f.frame.paddingBottom)
-                assertEquals("Content must adjoin its action dock", dock.top, withAction.bottom)
-                assertEquals(f.frame.height, dock.bottom)
+                assertEquals("The action overlays the full available viewport", f.frame.height, withAction.bottom)
+                assertEquals(f.frame.height - 31, dockBounds.bottom)
+                assertTrue("Scrolling content continues behind the action", withAction.bottom > dockBounds.top)
                 assertEquals(withoutAction.top, withAction.top)
-                assertTrue(withAction.height() < withoutAction.height())
+                assertEquals(withoutAction.left, withAction.left)
+                assertEquals(withoutAction.right, withAction.right)
+                assertTrue("Showing the action must not shorten the viewport", withAction.height() >= withoutAction.height())
 
                 f.frame.showPrimaryAction(false)
                 f.measure(widthDp = width, heightDp = height)
