@@ -206,8 +206,14 @@ class NativeSettingsRowAdmissionHostTest {
                 )
                 var previousHeight = 0
                 for ((index, binding) in bindings.withIndex()) {
+                    val beforeRequest = "row=${row.isLayoutRequested}, text=${row.getChildAt(1).isLayoutRequested}, " +
+                        "trailing=${row.getChildAt(2).isLayoutRequested}, value=${row.valueView.isLayoutRequested}, " +
+                        "trailingVisibility=${row.getChildAt(2).visibility}"
                     row.bind(binding.first, binding.second, value = binding.third)
-                    assertTrue("Changed text/presence must request layout", row.isLayoutRequested)
+                    assertTrue("Changed text/presence must request layout: font=$fontScale direction=$direction " +
+                        "width=$width binding=$index before=[$beforeRequest] " +
+                        "afterTrailing=${row.getChildAt(2).isLayoutRequested} afterValue=${row.valueView.isLayoutRequested}",
+                        row.isLayoutRequested)
                     layoutRow(row, width)
                     assertEquals(direction, row.layoutDirection)
                     if (index in 1..2) assertTrue("Added title/detail must grow the row", row.height > previousHeight)
