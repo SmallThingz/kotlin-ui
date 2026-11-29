@@ -43,6 +43,19 @@ class GalleryEditorActionRail(context: Context) : HorizontalScrollView(context) 
         }
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val content = getChildAt(0)
+        val previousWidth = content?.width ?: 0
+        super.onLayout(changed, left, top, right, bottom)
+        if (content == null || getChildAt(0) !== content || previousWidth <= 0 ||
+            content.width == previousWidth || isInTouchMode || !hasWindowFocus()) return
+        val focused = findFocus() ?: return
+        if (focused === this || !focused.isEnabled || !focused.isShown) return
+        // Removing Compare can move a surviving RTL action while the rail keeps its size.
+        // Native layout clamps scrollX but does not reveal that already-focused descendant.
+        focused.requestRectangleOnScreen(Rect().also(focused::getDrawingRect), true)
+    }
+
     override fun requestChildRectangleOnScreen(child: View, rectangle: Rect, immediate: Boolean): Boolean =
         // This path calls smoothScrollBy directly, independently of isSmoothScrollingEnabled.
         super.requestChildRectangleOnScreen(child, Rect(rectangle), true)
