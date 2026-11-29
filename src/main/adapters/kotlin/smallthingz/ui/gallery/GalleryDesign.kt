@@ -77,7 +77,7 @@ object GalleryDesign {
     )
     /** A menu cue distinguishes the editor's tool chooser from a direct adjustment action. */
     val editorToolMenuButtonStyle = libraryActionButtonStyle.copy(
-        iconSizeDp = libraryActionButtonStyle.iconSizeDp + 12,
+        iconSizeDp = libraryActionButtonStyle.iconSizeDp + 18,
     )
 
     /** Fresh vector drawables keep shared button tint/state and native relative RTL bounds. */
