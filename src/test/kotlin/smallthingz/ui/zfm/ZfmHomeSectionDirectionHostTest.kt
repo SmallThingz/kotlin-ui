@@ -49,7 +49,7 @@ class ZfmHomeSectionDirectionHostTest {
                 val body = FrameLayout(context).apply {
                     addView(destination, FrameLayout.LayoutParams(120, 64))
                 }
-                val maintenance = View(context).apply { contentDescription = "Pin a folder" }
+                val maintenance = ZfmHomeSection.action(context, theme, "Pin a folder") {}
                 val section = ZfmHomeSection(context, theme, "Folders", body, maintenance)
                 val root = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
@@ -66,9 +66,17 @@ class ZfmHomeSectionDirectionHostTest {
                     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
                 }
                 frame()
+                assertTrue("The destination must be visible before requesting focus, scale=$scale",
+                    destination.getGlobalVisibleRect(android.graphics.Rect()))
+                assertTrue(body.height >= destination.height && destination.height > 0)
                 assertTrue(destination.requestFocusFromTouch())
                 assertTrue(destination.performAccessibilityAction(
                     AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null))
+                assertTrue(destination.hasFocus())
+                assertTrue(destination.isAccessibilityFocused)
+                frame()
+                assertTrue("Focus must survive an unchanged frame, scale=$scale", destination.hasFocus())
+                assertTrue(destination.isAccessibilityFocused)
                 val rows = listOf(section.heading, body, maintenance)
                 val parameters = rows.map { it.layoutParams }
                 var attachmentChanges = 0
@@ -79,13 +87,20 @@ class ZfmHomeSectionDirectionHostTest {
                 val group = section.getChildAt(0) as NativeGroupLayout
                 for (bottomUp in listOf(true, false, true)) {
                     section.bindDirection(bottomUp)
+                    assertTrue("Focus immediately after reordering, scale=$scale bottomUp=$bottomUp",
+                        destination.hasFocus())
                     frame()
                     val expected = if (bottomUp) listOf(maintenance, body, section.heading) else rows
                     assertEquals(expected, (0 until group.pointerContent.childCount)
                         .map(group.pointerContent::getChildAt))
                     assertEquals("Changing direction must not detach the current control", 0, attachmentChanges)
-                    assertTrue(destination.hasFocus())
-                    assertTrue(destination.isAccessibilityFocused)
+                    assertTrue("The destination must remain visible, scale=$scale bottomUp=$bottomUp",
+                        destination.getGlobalVisibleRect(android.graphics.Rect()))
+                    assertTrue(body.height >= destination.height && destination.height > 0)
+                    assertTrue("Keyboard focus after layout, scale=$scale bottomUp=$bottomUp",
+                        destination.hasFocus())
+                    assertTrue("Accessibility focus after layout, scale=$scale bottomUp=$bottomUp",
+                        destination.isAccessibilityFocused)
                     rows.forEachIndexed { index, row ->
                         assertTrue(row.isAttachedToWindow)
                         assertSame(parameters[index], row.layoutParams)
