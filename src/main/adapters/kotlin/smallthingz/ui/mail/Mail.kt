@@ -28,3 +28,6 @@ fun mailRecipientMatchColor(theme: ControlTheme): Int = emailRecipientMatchColor
 
 fun mailRecipientPopupBackground(context: Context, theme: ControlTheme): Drawable =
     emailRecipientPopupBackground(context, theme)
+
+/** Storage ring with theme-bound category colors for a mail storage legend. */
+typealias MailStorageChart = smallthingz.ui.email.EmailStorageChart
