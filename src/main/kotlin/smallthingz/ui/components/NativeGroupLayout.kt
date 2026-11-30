@@ -128,6 +128,24 @@ class NativeGroupLayout(
         content.removeView(child)
     }
 
+    /** Reorder a complete set of current rows without removing or reattaching them.
+     * Layout parameters (including caller-owned divider flags) remain unchanged.
+     * Invalid permutations fail before any child order is changed.
+     */
+    fun reorderRows(rows: List<View>) {
+        require(rows.size == content.childCount) { "Expected every current row exactly once" }
+        val seen = java.util.IdentityHashMap<View, Boolean>()
+        rows.forEach { row ->
+            require(row.parent === content && seen.put(row, true) == null) {
+                "Expected every current row exactly once"
+            }
+        }
+        if (rows.indices.all { content.getChildAt(it) === rows[it] }) return
+        rows.forEach { content.bringChildToFront(it) }
+        content.requestLayout()
+        content.invalidate()
+    }
+
     fun setRowOrientation(orientation: Int) {
         require(orientation == LinearLayout.HORIZONTAL || orientation == LinearLayout.VERTICAL)
         if (content.orientation != orientation) content.orientation = orientation
