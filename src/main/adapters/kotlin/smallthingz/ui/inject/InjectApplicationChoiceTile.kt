@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import smallthingz.ui.common.nativeSurfaceInputAllowed
@@ -35,6 +36,9 @@ open class InjectApplicationChoiceTile(context: Context, ui: InjectAppearance) :
     private val recipe = ui.defaults.applicationGrid
     private var closed = false
     private var bound = false
+    private var longPressAction: (() -> Unit)? = null
+    private var longPressLabel: CharSequence? = null
+    private var longPressTarget: NativeChip? = null
     // A bound tile must retain an availability cue while artwork loads or lookup returns null.
     // Own one platform application glyph; never tint supplied/cached app artwork or dim labels.
     private val fallbackIcon by lazy { context.packageManager.defaultActivityIcon.mutate() }
@@ -88,6 +92,9 @@ open class InjectApplicationChoiceTile(context: Context, ui: InjectAppearance) :
     /** Revoke input before cancellation; callers revoke their model/icon binding separately. */
     fun clearBinding() {
         bound = false
+        longPressAction = null
+        longPressLabel = null
+        updateLongPressTarget()
         var failure = closePreservingPrimaryFailure(null, choice::cancelPendingInputEvents)
         failure = closePreservingPrimaryFailure(failure, info::cancelPendingInputEvents)
         failure = closePreservingPrimaryFailure(failure) {
@@ -109,6 +116,48 @@ open class InjectApplicationChoiceTile(context: Context, ui: InjectAppearance) :
 
     fun bindIcon(drawable: Drawable?) {
         if (!closed) icon.setImageDrawable(drawable ?: if (bound) fallbackIcon else null)
+    }
+
+    /** A secondary action on the active native control, including the unavailable info Button.
+     * Android owns timeout, cancellation, keyboard/accessibility dispatch and release consumption.
+     * The callback cannot turn a consumed long press into an ordinary selection click.
+     */
+    fun bindLongPressAction(label: CharSequence?, action: (() -> Unit)?) {
+        if (closed) return
+        require(action == null || !label.isNullOrBlank()) { "A long-press action needs a label" }
+        if (longPressAction === action && longPressLabel == label) return
+        clearLongPressTarget()
+        longPressAction = action
+        longPressLabel = if (action == null) null else label
+        updateLongPressTarget()
+    }
+
+    private fun clearLongPressTarget() {
+        longPressTarget?.let {
+            it.cancelPendingInputEvents()
+            it.setOnLongClickListener(null)
+            it.isLongClickable = false
+            ViewCompat.removeAccessibilityAction(it, AccessibilityActionCompat.ACTION_LONG_CLICK.id)
+        }
+        longPressTarget = null
+    }
+
+    private fun updateLongPressTarget() {
+        val target = if (closed || !bound || longPressAction == null) null else if (choice.isEnabled) choice else info
+        if (target === longPressTarget) return
+        clearLongPressTarget()
+        longPressTarget = target
+        target?.let { owner ->
+            owner.setOnLongClickListener {
+                val action = longPressAction
+                if (closed || !bound || longPressTarget !== owner || action == null ||
+                    !owner.isAttachedToWindow || !owner.isEnabled || !owner.isShown || !nativeSurfaceInputAllowed(owner)) false
+                else { action(); true }
+            }
+            ViewCompat.replaceAccessibilityAction(owner, AccessibilityActionCompat.ACTION_LONG_CLICK, longPressLabel) { _, _ ->
+                owner.performLongClick()
+            }
+        }
     }
 
     /** Null [unavailableDescription] exposes a checkbox; non-null exposes the explanation action. */
@@ -139,6 +188,7 @@ open class InjectApplicationChoiceTile(context: Context, ui: InjectAppearance) :
         choice.contentDescription = description
         ViewCompat.setStateDescription(choice, stateDescription?.takeIf(String::isNotBlank))
         icon.alpha = if (available) 1f else recipe.unavailableIconAlpha
+        updateLongPressTarget()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -168,6 +218,8 @@ open class InjectApplicationChoiceTile(context: Context, ui: InjectAppearance) :
         closed = true
         onSelectionRequest = null
         onExplanationRequest = null
+        longPressAction = null
+        longPressLabel = null
         var failure = closePreservingPrimaryFailure(null, ::clearBinding)
         failure = closePreservingPrimaryFailure(failure, choice::close)
         closePreservingPrimaryFailure(failure, info::close)?.let { throw it }
