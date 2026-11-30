@@ -317,8 +317,13 @@ private class RoundedGrainState(
 
 private class RoundedGrainDrawable(
     private val grainState: RoundedGrainState,
-) : DrawableWrapper(NoiseDrawable(null, NoiseDrawable.SEED_BACKGROUND, grainState.grainAlpha / 255f)) {
+) : DrawableWrapper(null) {
     private val clip = Path()
+
+    init {
+        // Android 9's wrapper constructor does not attach the child callback.
+        drawable = NoiseDrawable(null, NoiseDrawable.SEED_BACKGROUND, grainState.grainAlpha / 255f)
+    }
 
     override fun getConstantState(): Drawable.ConstantState = grainState
 
