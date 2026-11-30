@@ -2,11 +2,19 @@ package smallthingz.ui.controls
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Resources
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.DrawableWrapper
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
+import android.util.DisplayMetrics
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
@@ -15,6 +23,7 @@ import android.widget.TextView
 import smallthingz.ui.R
 import smallthingz.ui.components.NativeButtonPalette
 import smallthingz.ui.components.NativeButtonRecipe
+import smallthingz.ui.graphics.NoiseDrawable
 import kotlin.math.roundToInt
 
 /** Semantic colors supplied by the app's current theme, including contrast on its accent. */
@@ -64,41 +73,18 @@ class ControlStyle(context: Context, val palette: ControlPalette) {
         val normal = if (filled) palette.accent else Color.TRANSPARENT
         val selected = if (filled) palette.accent else palette.selection
         val focusStroke = if (filled) palette.onAccent else palette.accent
-        fun stateShape(color: Int, stroke: Int? = null, focused: Boolean = false): android.graphics.drawable.Drawable {
-            val base = shape(color, radius, stroke).apply {
+        val radiusPx = dp(radius).toFloat()
+        val intensity = palette.surfacePreset?.foregroundGrain ?: 0f
+        fun stateShape(color: Int, stroke: Int? = null, focused: Boolean = false): Drawable {
+            fun strokedShape(fill: Int) = shape(fill, radius, stroke).apply {
                 if (focused && stroke != null) setStroke(dp(2).coerceAtLeast(1), stroke)
             }
-            val intensity = palette.surfacePreset?.foregroundGrain ?: 0f
-            if (intensity == 0f || color ushr 24 == 0) return base
-            val noise = smallthingz.ui.graphics.NoiseDrawable().apply {
-                val alpha = ((intensity * 255f).roundToInt() * (color ushr 24) + 127) / 255
-                setNoiseIntensity(alpha / 255f)
-            }
-            val overlay = object : android.graphics.drawable.DrawableWrapper(noise) {
-                private val clip = android.graphics.Path()
-                private val radiusPx = dp(radius).toFloat()
+            val fillAlpha = color ushr 24
+            if (intensity == 0f || fillAlpha == 0) return strokedShape(color)
 
-                override fun onBoundsChange(bounds: android.graphics.Rect) {
-                    super.onBoundsChange(bounds)
-                    clip.rewind()
-                    clip.addRoundRect(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(),
-                        bounds.bottom.toFloat(), radiusPx, radiusPx, android.graphics.Path.Direction.CW)
-                }
-
-                override fun draw(canvas: android.graphics.Canvas) {
-                    val checkpoint = canvas.save()
-                    try {
-                        canvas.clipPath(clip)
-                        // Keep Drawable alpha/filter composition in NoiseDrawable; the ordinary
-                        // opaque, unfiltered draw still needs no offscreen layer.
-                        super.draw(canvas)
-                    } finally { canvas.restoreToCount(checkpoint) }
-                }
-            }
-            val border = shape(Color.TRANSPARENT, radius, stroke).apply {
-                if (focused && stroke != null) setStroke(dp(2).coerceAtLeast(1), stroke)
-            }
-            return android.graphics.drawable.LayerDrawable(arrayOf(shape(color, radius), overlay, border))
+            val grainAlpha = ((intensity * 255f).roundToInt() * fillAlpha + 127) / 255
+            val overlay = RoundedGrainState(radiusPx, grainAlpha).newDrawable()
+            return LayerDrawable(arrayOf(shape(color, radius), overlay, strokedShape(Color.TRANSPARENT)))
         }
         val states = StateListDrawable().apply {
             addState(DISABLED_SELECTED, stateShape(if (filled) palette.raised else palette.selection,
@@ -305,6 +291,53 @@ class ControlStyle(context: Context, val palette: ControlPalette) {
                 return (a + (b - a) * amount).roundToInt()
             }
             return Color.argb(channel(24), channel(16), channel(8), channel(0))
+        }
+    }
+}
+
+/** Recreates each layer's grain and clip when Android mutates or clones the state list. */
+private class RoundedGrainState(
+    val radiusPx: Float,
+    val grainAlpha: Int,
+    private val densityDpi: Int = DisplayMetrics.DENSITY_DEFAULT,
+) : Drawable.ConstantState() {
+    override fun newDrawable(): Drawable = RoundedGrainDrawable(this)
+
+    override fun newDrawable(resources: Resources?): Drawable {
+        val requestedDpi = resources?.displayMetrics?.densityDpi ?: densityDpi
+        val targetDpi = if (requestedDpi == 0) DisplayMetrics.DENSITY_DEFAULT else requestedDpi
+        if (targetDpi == densityDpi) return newDrawable()
+        // Match the density conversion of the adjacent programmatic GradientDrawables.
+        val radius = radiusPx * targetDpi / densityDpi
+        return RoundedGrainState(radius, grainAlpha, targetDpi).newDrawable()
+    }
+
+    override fun getChangingConfigurations(): Int = 0
+}
+
+private class RoundedGrainDrawable(
+    private val grainState: RoundedGrainState,
+) : DrawableWrapper(NoiseDrawable(null, NoiseDrawable.SEED_BACKGROUND, grainState.grainAlpha / 255f)) {
+    private val clip = Path()
+
+    override fun getConstantState(): Drawable.ConstantState = grainState
+
+    override fun onBoundsChange(bounds: Rect) {
+        super.onBoundsChange(bounds)
+        clip.rewind()
+        val radiusPx = grainState.radiusPx
+        clip.addRoundRect(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(),
+            bounds.bottom.toFloat(), radiusPx, radiusPx, Path.Direction.CW)
+    }
+
+    override fun draw(canvas: Canvas) {
+        val checkpoint = canvas.save()
+        try {
+            canvas.clipPath(clip)
+            // Keep Drawable alpha/filter composition in NoiseDrawable.
+            super.draw(canvas)
+        } finally {
+            canvas.restoreToCount(checkpoint)
         }
     }
 }
