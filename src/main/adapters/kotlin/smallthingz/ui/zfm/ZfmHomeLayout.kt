@@ -37,6 +37,38 @@ class ZfmHomeLayout(
         orientation = LinearLayout.VERTICAL
         setPaddingRelative(dp(16), dp(12), dp(16), dp(16))
     }
+    private val traversal = ZfmHomeTraversal(content)
+    private var traversalOrder: (() -> List<View>)? = null
+
+    /** The Home owner supplies semantic nodes from its chosen starting edge, not paint order. */
+    fun bindTraversal(order: () -> List<View>) {
+        traversalOrder = order
+        refreshTraversal()
+    }
+
+    private fun refreshTraversal() {
+        traversalOrder?.let { traversal.bind(it()) }
+    }
+
+    override fun addFocusables(views: ArrayList<View>, direction: Int, focusableMode: Int) {
+        refreshTraversal()
+        super.addFocusables(views, direction, focusableMode)
+    }
+
+    override fun focusSearch(focused: View?, direction: Int): View? {
+        refreshTraversal()
+        return super.focusSearch(focused, direction)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        refreshTraversal()
+    }
+
+    override fun onDetachedFromWindow() {
+        traversal.clear()
+        super.onDetachedFromWindow()
+    }
     private var bottomFirst: Boolean? = null
     val scroll = object : ScrollView(context) {
         private var laidOutRange = 0
@@ -85,8 +117,18 @@ class ZfmHomeLayout(
         if (bottomFirst == bottomUp) return
         bottomFirst = bottomUp
         content.gravity = if (bottomUp) Gravity.BOTTOM else Gravity.TOP
+        val focused = content.findFocus()
         OneShotPreDrawListener.add(scroll) {
-            if (bottomFirst == bottomUp) scroll.scrollTo(0, if (bottomUp) bottomScrollY(scroll) else 0)
+            if (bottomFirst == bottomUp) {
+                scroll.scrollTo(0, if (bottomUp) bottomScrollY(scroll) else 0)
+                // A retained keyboard owner keeps normal focus/reveal precedence over an
+                // otherwise unowned starting-edge placement. Never request or steal focus.
+                if (focused != null && content.findFocus() === focused && focused.isShown &&
+                    focused.isAttachedToWindow && focused.hasWindowFocus()) {
+                    focused.requestRectangleOnScreen(android.graphics.Rect(0, 0,
+                        focused.width, focused.height), true)
+                }
+            }
         }
     }
 }
