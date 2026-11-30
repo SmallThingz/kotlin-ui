@@ -45,8 +45,7 @@ class ZfmHomeSection(
         bottomFirst = bottomUp
         val ordered = if (bottomUp) listOfNotNull(action, body, heading)
             else listOfNotNull(heading, body, action)
-        ordered.forEach(enclosure::removeRow)
-        ordered.forEach { enclosure.addRow(it) }
+        enclosure.reorderRows(ordered)
     }
 
     companion object {
