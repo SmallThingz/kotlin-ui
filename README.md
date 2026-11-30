@@ -19,8 +19,9 @@ and [appearance configuration](docs/appearance-controls.md#defaults-and-explicit
 
 ## Mail
 
-`smallthingz.ui.mail` provides `MailComposerFields`, `MailRecipientRow`, and
-`mailDropdownGroup` for native mail composition and choice lists. These
+`smallthingz.ui.mail` provides `MailComposerFields`, `MailRecipientRow`,
+`mailDropdownGroup`, and `MailStorageChart` for composition, choice lists, and
+storage breakdowns. These
 delegate to the existing `smallthingz.ui.email` controls.
 
 ## Build
