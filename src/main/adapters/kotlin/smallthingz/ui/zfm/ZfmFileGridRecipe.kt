@@ -50,6 +50,12 @@ data class ZfmFileGridRecipe(
         label.requestLayout()
     }
 
+    /** Opt-in for a preview that pays the measured extra caption height before drawing. */
+    fun bindCompactFilename(label: ZfmFilenameText, name: String, compact: Boolean,
+        twoLineCompact: Boolean) {
+        bindCompactFilename(label, name, compact && !twoLineCompact)
+    }
+
     /** Cache per configuration; callers subtract their own viewport insets before choosing spans. */
     fun minimumCellWidthPx(context: Context, horizontalPaddingDp: Int = 8): Int {
         require(horizontalPaddingDp >= 0)

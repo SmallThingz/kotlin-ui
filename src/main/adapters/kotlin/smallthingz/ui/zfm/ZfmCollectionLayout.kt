@@ -19,10 +19,29 @@ class ZfmCollectionLayout(
     val header: ReverbTitledTopBarLayout = ReverbTitledTopBarLayout(
         context, theme.density.density, theme.colors, back, title, primaryActions),
 ) : ReverbScaffold(context, FrameLayout(context), theme.colors) {
-    val optionsHost = FrameLayout(context).apply { visibility = View.GONE }
-    private val optionsSurface = NativeSurface(context, theme.cardStyle()).apply {
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        theme.bindCard(this)
+    private var lastTheme = theme
+    private var legacyOptionsHost: FrameLayout? = null
+    private var legacyOptionsSurface: NativeSurface? = null
+
+    /** Legacy callers opt into the same stable attached host; ordinary collections need none. */
+    val optionsHost: FrameLayout get() = ensureOptionsHost()
+
+    private fun ensureOptionsHost(): FrameLayout {
+        legacyOptionsHost?.let { return it }
+        val theme = lastTheme
+        val host = FrameLayout(context).apply { visibility = View.GONE }
+        val surface = NativeSurface(context, theme.cardStyle()).apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            theme.bindCard(this)
+        }
+        host.addView(surface, FrameLayout.LayoutParams(-1, -2))
+        bindOptionsInset(surface, theme)
+        // Publish before addView can notify a legacy hierarchy listener reentrantly.
+        legacyOptionsSurface = surface
+        legacyOptionsHost = host
+        // Insert the old slot without detaching the retained content/list/editor subtree.
+        bodyLayout.addView(host, 0, LinearLayout.LayoutParams(-1, -2))
+        return host
     }
     private val contentHost = FrameLayout(context)
     private var bottomUp = false
@@ -31,21 +50,19 @@ class ZfmCollectionLayout(
     private val bodyLayout = object : LinearLayout(context) {
         override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
             super.onLayout(changed, l, t, r, b)
-            if (!bottomUp || optionsHost.visibility == View.GONE) return
+            val options = legacyOptionsHost ?: return
+            if (!bottomUp || options.visibility == View.GONE) return
             contentHost.layout(contentHost.left, 0,
                 contentHost.left + contentHost.measuredWidth, contentHost.measuredHeight)
-            optionsHost.layout(optionsHost.left, contentHost.measuredHeight,
-                optionsHost.left + optionsHost.measuredWidth,
-                contentHost.measuredHeight + optionsHost.measuredHeight)
+            options.layout(options.left, contentHost.measuredHeight,
+                options.left + options.measuredWidth,
+                contentHost.measuredHeight + options.measuredHeight)
         }
     }.apply {
         orientation = LinearLayout.VERTICAL
-        addView(optionsHost, LinearLayout.LayoutParams(-1, -2))
         addView(contentHost, LinearLayout.LayoutParams(-1, 0, 1f))
     }
     init {
-        optionsHost.addView(optionsSurface, FrameLayout.LayoutParams(-1, -2))
-        bindOptionsInset(theme)
         // The native slot honors a GONE header without changing common Scaffold
         // measurement. Ordinary collections retain the same full header by default.
         (toolbar as FrameLayout).apply {
@@ -65,26 +82,29 @@ class ZfmCollectionLayout(
         requestLayout()
     }
     fun bindTheme(theme: ZfmTheme) {
+        lastTheme = theme
         bindScaffoldPalette(theme.colors)
         header.bindTitledToolbar(theme.density.density, theme.colors)
-        theme.bindCard(optionsSurface)
-        bindOptionsInset(theme)
+        legacyOptionsSurface?.let { surface ->
+            theme.bindCard(surface)
+            bindOptionsInset(surface, theme)
+        }
     }
 
-    private fun bindOptionsInset(theme: ZfmTheme) {
+    private fun bindOptionsInset(surface: NativeSurface, theme: ZfmTheme) {
         val inset = (theme.appearance.settingsSelectors.retentionSection.sideInsetDp *
             theme.density.density).roundToInt()
-        val params = optionsSurface.layoutParams as FrameLayout.LayoutParams
+        val params = surface.layoutParams as FrameLayout.LayoutParams
         if (params.marginStart == inset && params.marginEnd == inset) return
         params.marginStart = inset
         params.marginEnd = inset
-        optionsSurface.layoutParams = params
+        surface.layoutParams = params
     }
     /** Opt-in: other collection consumers retain their existing top toolbar by default. */
     fun bindDirection(value: Boolean) {
         if (bottomUp == value) return
         header.cancelPendingInputEvents()
-        optionsHost.cancelPendingInputEvents()
+        legacyOptionsHost?.cancelPendingInputEvents()
         bottomUp = value
         requestLayout()
     }
@@ -132,7 +152,10 @@ class ZfmCollectionLayout(
         }
     }
 
-    fun setOptionsContent(view: View) = replace(optionsSurface, view, -2)
+    fun setOptionsContent(view: View) {
+        ensureOptionsHost()
+        replace(checkNotNull(legacyOptionsSurface), view, -2)
+    }
     fun setCollectionBody(view: View) = replace(contentHost, view, -1)
     private fun replace(host: FrameLayout, view: View, height: Int) {
         if (host.childCount == 1 && host.getChildAt(0) === view) return
