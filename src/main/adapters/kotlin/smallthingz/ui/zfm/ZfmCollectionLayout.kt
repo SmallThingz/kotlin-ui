@@ -16,7 +16,7 @@ class ZfmCollectionLayout(
     primaryActions: View,
     val header: ReverbTitledTopBarLayout = ReverbTitledTopBarLayout(
         context, theme.density.density, theme.colors, back, title, primaryActions),
-) : ReverbScaffold(context, header, theme.colors) {
+) : ReverbScaffold(context, FrameLayout(context), theme.colors) {
     val optionsHost = FrameLayout(context).apply { visibility = View.GONE }
     private val contentHost = FrameLayout(context)
     private var bottomUp = false
@@ -38,8 +38,23 @@ class ZfmCollectionLayout(
         addView(contentHost, LinearLayout.LayoutParams(-1, 0, 1f))
     }
     init {
+        // The native slot honors a GONE header without changing common Scaffold
+        // measurement. Ordinary collections retain the same full header by default.
+        (toolbar as FrameLayout).apply {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            addView(header, FrameLayout.LayoutParams(-1, -2))
+        }
         header.contentClipView.measureCompactActionsNaturally = true
         setBody(bodyLayout)
+    }
+
+    /** Opt-in: the retained input dock supplies Search navigation, status and More. */
+    fun bindSearchChrome(searching: Boolean) {
+        val visibility = if (searching) View.GONE else View.VISIBLE
+        if (header.visibility == visibility) return
+        header.cancelPendingInputEvents()
+        header.visibility = visibility
+        requestLayout()
     }
     fun bindTheme(theme: ZfmTheme) {
         bindScaffoldPalette(theme.colors)
@@ -86,11 +101,11 @@ class ZfmCollectionLayout(
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         if (bottomUp) {
-            val top = bodyLayout.top - header.measuredHeight
+            val top = bodyLayout.top - toolbar.measuredHeight
             bodyLayout.layout(bodyLayout.left, top,
                 bodyLayout.left + bodyLayout.measuredWidth, top + bodyLayout.measuredHeight)
-            header.layout(header.left, top + bodyLayout.measuredHeight,
-                header.right, top + bodyLayout.measuredHeight + header.measuredHeight)
+            toolbar.layout(toolbar.left, top + bodyLayout.measuredHeight,
+                toolbar.right, top + bodyLayout.measuredHeight + toolbar.measuredHeight)
         }
         inputHost?.takeIf { it.visibility != View.GONE }?.let {
             it.layout(0, height - it.measuredHeight, width, height)
