@@ -49,6 +49,7 @@ class ZfmFilePreview(
         compactCaption = null
         captionMeasurement = null
         compact = value
+        fitBitmapToPresentation()
         requestLayout()
     }
 
@@ -56,6 +57,7 @@ class ZfmFilePreview(
     fun bindCompactCaption(value: Boolean, caption: ZfmFilenameText, name: String) {
         if (compact == value && compactCaption === caption && compactCaptionName == name) return
         compact = value
+        fitBitmapToPresentation()
         compactCaption = caption
         compactCaptionName = name
         captionMeasurement = null
@@ -67,9 +69,18 @@ class ZfmFilePreview(
     fun bindBitmap(bitmap: Bitmap) {
         hasBitmap = true
         image.imageTintList = null
-        image.scaleType = ImageView.ScaleType.CENTER_CROP
+        fitBitmapToPresentation()
         image.setPadding(0, 0, 0, 0)
         image.setImageBitmap(bitmap)
+    }
+
+    private fun fitBitmapToPresentation() {
+        if (hasBitmap) {
+            // The shallow Search slot must retain identifying content in diagrams
+            // and screenshots. Its measured slot and existing raster owner stay fixed.
+            image.scaleType = if (compact) ImageView.ScaleType.FIT_CENTER
+                else ImageView.ScaleType.CENTER_CROP
+        }
     }
 
     fun showFallback() {
