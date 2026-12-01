@@ -1,17 +1,21 @@
 package smallthingz.ui.graphics
 
 import android.app.Activity
+import android.app.Dialog
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.RenderNode
 import android.graphics.Paint
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EdgeEffect
 import android.widget.FrameLayout
 import org.junit.Assert.*
 import org.junit.Test
@@ -19,6 +23,8 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
@@ -41,6 +47,17 @@ import smallthingz.ui.reverb.createReverbSpringFineSeekView
 import smallthingz.ui.reverb.home.ReverbHomeControls
 import smallthingz.ui.reverb.home.createHomeBlobReadout
 import smallthingz.ui.text.font.createFontFamilyResolver
+import smallthingz.ui.common.NativeHorizontalOverscroll
+import smallthingz.ui.reverb.onboarding.NativeOnboardingPager
+import smallthingz.ui.reverb.onboarding.NativeOnboardingPlacedPagerViewport
+import smallthingz.ui.scroll.NativeAxisOverscroll
+import smallthingz.ui.scroll.NativeOverscrollSource
+import smallthingz.ui.scroll.NativeSourceRecyclerView
+import smallthingz.ui.scroll.NativeVerticalNestedHost
+import smallthingz.ui.scroll.NativeVerticalOverscroll
+import smallthingz.ui.scroll.NativeVerticalScrollSource
+import smallthingz.ui.scroll.NativeVerticalScrollState
+import smallthingz.ui.scroll.NativeVerticalViewport
 import smallthingz.ui.unit.Density
 
 /** Real production holders and native graphics; no injected release callback or cache model. */
@@ -49,6 +66,98 @@ import smallthingz.ui.unit.Density
 @LooperMode(LooperMode.Mode.PAUSED)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class NoiseGraphicsReleaseHostTest {
+    // Robolectric's default ShadowEdgeEffect always selects "disabled". Select the API 35
+    // stretch behavior so the framework implements the pull, distance and display-list recording.
+    @Implements(EdgeEffect::class)
+    class StretchBehavior {
+        @Implementation
+        protected fun getCurrentEdgeEffectBehavior(): Int = 1 // TYPE_STRETCH
+    }
+
+    @Test
+    @Config(shadows = [StretchBehavior::class])
+    fun hiddenWindowReleasesStretchAndResumeRecordsFreshContent() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val runtime = NativeModalWindowRuntime(activity)
+        val density = Density(1f)
+        val root = FrameLayout(activity)
+        val library = NativeSourceRecyclerView(activity)
+        val libraryEdge = NativeVerticalOverscroll(activity, density, Color.GRAY, library::invalidate)
+        library.sourceOverscroll = libraryEdge
+        val vertical = NativeVerticalViewport(activity, NativeVerticalScrollState(), density,
+            runtime.frames, runtime.scope, object : NativeVerticalNestedHost {
+                override fun preScroll(availableY: Float, source: NativeVerticalScrollSource) = 0f
+                override fun postScroll(consumedY: Float, availableY: Float, source: NativeVerticalScrollSource) = 0f
+                override suspend fun preFling(availableY: Float) = 0f
+                override suspend fun postFling(consumedY: Float, availableY: Float) = 0f
+            })
+        vertical.addView(View(activity))
+        val horizontalEdge = NativeHorizontalOverscroll(activity, density, Color.GRAY, root::invalidate)
+        val pager = NativeOnboardingPlacedPagerViewport(activity, NativeOnboardingPager(runtime.scope, density),
+            density, List(3) { View(activity) }, horizontalEdge, runtime.frames, runtime.scope) {}
+        val hosts = listOf(library to libraryEdge, vertical to (field(vertical, "overscroll") as NativeAxisOverscroll),
+            pager to horizontalEdge)
+        fun node(owner: NativeAxisOverscroll): RenderNode? =
+            field(owner, "stretchRenderer")?.let { field(it, "node") as RenderNode }
+
+        val dialog = Dialog(activity)
+        try {
+            hosts.forEach { (host, _) -> root.addView(host) }
+            activity.setContentView(root)
+            size(root, 120, 160)
+            fun record(color: Int) = hosts.map { (host, owner) ->
+                owner.measured(host.width, host.height)
+                owner.scroll(24f, NativeOverscrollSource.USER_INPUT) { 0f }
+                assertTrue("platform stretch on ${host.javaClass.simpleName}", owner.isInProgress)
+                val frame = RenderNode("host frame")
+                val canvas = frame.beginRecording(host.width, host.height)
+                try {
+                    // Recycler and pager wrap their entire draw; the vertical viewport wraps
+                    // dispatchDraw, so its marker belongs on the scrolled child.
+                    val content = if (host === vertical) vertical.getChildAt(0) else host
+                    var drawnColor: Int? = null
+                    content.foreground = object : ColorDrawable(color) {
+                        override fun draw(target: Canvas) {
+                            assertTrue(target.isHardwareAccelerated)
+                            assertNotSame(canvas, target)
+                            super.draw(target)
+                            drawnColor = getColor()
+                        }
+                    }
+                    host.draw(canvas)
+                    assertEquals("fresh content on ${host.javaClass.simpleName}", color, drawnColor)
+                    val recorded = checkNotNull(node(owner))
+                    assertTrue(recorded.hasDisplayList())
+                    recorded
+                } finally {
+                    frame.endRecording()
+                    frame.discardDisplayList()
+                }
+            }
+            val original = record(Color.RED)
+            dialog.show()
+            controller.windowFocusChanged(false).pause()
+            assertTrue(dialog.isShowing)
+            hosts.forEachIndexed { i, (_, owner) -> assertSame(original[i], node(owner)) }
+            dialog.dismiss()
+            controller.stop()
+            root.dispatchWindowVisibilityChanged(View.GONE)
+            hosts.forEachIndexed { i, (host, owner) ->
+                assertNull("hidden ${host.javaClass.simpleName} retained its renderer", node(owner))
+                assertFalse(original[i].hasDisplayList())
+            }
+            controller.restart().start().resume().visible()
+            root.dispatchWindowVisibilityChanged(View.VISIBLE)
+            hosts.forEach { (_, owner) -> assertNull(node(owner)) }
+            record(Color.BLUE).forEachIndexed { i, fresh -> assertNotSame(original[i], fresh) }
+        } finally {
+            dialog.dismiss()
+            controller.destroy()
+            runtime.close()
+        }
+    }
+
     @Test fun releaseClearsEveryRetainedNoisePaintAndLazyDrawRestoresPhaseAndPixels() {
         NoiseTexture.releaseUiResources()
         try {
