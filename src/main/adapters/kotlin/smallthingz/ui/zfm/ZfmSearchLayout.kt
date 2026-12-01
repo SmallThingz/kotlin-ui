@@ -19,8 +19,8 @@ import kotlin.math.roundToInt
  *
  * [preferredEditorWidth] includes the editor's own padding and cursor. [inputWidth] includes
  * the close control and container padding. Primary-action slots sit inside the editor
- * silhouette, with their width reserved in its logical end padding. Result status and
- * secondary actions always occupy a separate row above it; both legacy fit flags stay false.
+ * silhouette, with their width reserved in its logical end padding. The host budgets any
+ * result status and secondary actions separately; both legacy fit flags stay false.
  * No text, selection, focus or native horizontal scrolling is changed by this calculation.
  */
 data class ZfmSearchLayout(
@@ -91,7 +91,8 @@ class ZfmSearchInput(
     actions: List<View>,
 ) : LinearLayout(context) {
     private var theme = theme
-    private val focusOrder = listOfNotNull(close, editor) + actions
+    internal val focusOrder = listOfNotNull(close, editor) + actions
+    internal var chromeManagesTraversal = false
     private val originalForwardIds = focusOrder.associateWith { it.nextFocusForwardId }
     private val actionRow = LinearLayout(context).apply {
         gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -124,7 +125,8 @@ class ZfmSearchInput(
     }
 
     override fun focusSearch(focused: View?, direction: Int): View? {
-        if (focused in focusOrder && (direction == FOCUS_FORWARD || direction == FOCUS_BACKWARD)) {
+        if (!chromeManagesTraversal && focused in focusOrder &&
+            (direction == FOCUS_FORWARD || direction == FOCUS_BACKWARD)) {
             // Overlapping editor/action hulls have ambiguous geometric order in RTL.
             // Express the logical row through framework links, retaining caller IDs and
             // outward fallbacks. Framework search still owns eligibility and reverse traversal.
@@ -202,10 +204,18 @@ class ZfmSearchInput(
     }
 }
 
+/** Fixed width for count, Details and More, or zero for the full-width stacked layout. */
+internal fun compactSearchStatusWidth(width: Int, height: Int, target: Int, fontScale: Float): Int {
+    val statusWidth = 5 * target
+    val minimumQueryWidth = 8 * target // Includes Close and the reserved Clear slot.
+    return if (width >= minimumQueryWidth + statusWidth && height in target..(5 * target) && fontScale <= 1.15f)
+        statusWidth else 0
+}
+
 /**
- * Status and an optional secondary action sit above the full-width bottom query row.
- * [trailingStatusAction] is normally the single Search options control; the caller owns its
- * visibility, enabled state, accessible label and callback. Both rows retain their children.
+ * Status and an optional secondary action normally sit above the full-width bottom query row.
+ * A short, wide search can put those same retained views beside the editor. The caller owns
+ * their visibility, enabled state, accessible labels and callbacks.
  */
 class ZfmSearchChrome @JvmOverloads constructor(
     context: Context,
@@ -213,6 +223,7 @@ class ZfmSearchChrome @JvmOverloads constructor(
     private val queryHost: ZfmSearchInput,
     private val statusHost: View,
     private val trailingStatusAction: View? = null,
+    private val compactRowInShortWindows: Boolean = false,
 ) : LinearLayout(context) {
     private var theme = theme
     private val surfaceStyle = NativeSurfaceStyle(Color.TRANSPARENT, cornerRadiusDp = 0f)
@@ -232,12 +243,17 @@ class ZfmSearchChrome @JvmOverloads constructor(
     }
     private var compactSearch = false
     private var status = ""
+    private var inline = false
+    private val traversal = if (compactRowInShortWindows) ZfmHomeTraversal(this) else null
+    private var statusLabel: TextView? = null
+    private var detailsAction: View? = null
 
     init {
         orientation = VERTICAL
         gravity = Gravity.CENTER_VERTICAL
         addView(statusRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(querySurface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        if (traversal != null) queryHost.chromeManagesTraversal = true
         bindTheme(theme)
     }
 
@@ -266,7 +282,11 @@ class ZfmSearchChrome @JvmOverloads constructor(
         requestLayout()
     }
 
-    fun bind(compactSearch: Boolean, status: String, statusLabel: TextView?) {
+    @JvmOverloads
+    fun bind(compactSearch: Boolean, status: String, statusLabel: TextView?, detailsAction: View? = null) {
+        this.statusLabel = statusLabel
+        this.detailsAction = detailsAction
+        refreshTraversal()
         val statusChanged = this.status != status
         if (this.compactSearch == compactSearch && !statusChanged) return
         this.compactSearch = compactSearch
@@ -276,8 +296,63 @@ class ZfmSearchChrome @JvmOverloads constructor(
         requestLayout()
     }
 
+    private fun refreshTraversal() {
+        val order = traversal ?: return
+        if (isAttachedToWindow && queryHost.visibility == VISIBLE) {
+            order.bind(queryHost.focusOrder + listOfNotNull(statusLabel, detailsAction, trailingStatusAction))
+        } else {
+            order.clear()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        refreshTraversal()
+    }
+
+    override fun onDetachedFromWindow() {
+        traversal?.clear()
+        super.onDetachedFromWindow()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         applyGeometry() // Visibility can change while the status string stays the same.
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val contentWidth = width - paddingLeft - paddingRight
+        val statusWidth = if (compactRowInShortWindows && compactSearch &&
+            MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY &&
+            MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            val target = (theme.appearance.toolbars.action.minimumTargetDp * resources.displayMetrics.density).roundToInt()
+            compactSearchStatusWidth(contentWidth, MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom,
+                target, resources.configuration.fontScale)
+        } else 0
+        inline = statusWidth > 0
+        if (!inline) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+
+        val heightLimit = getChildMeasureSpec(heightMeasureSpec, paddingTop + paddingBottom, LayoutParams.WRAP_CONTENT)
+        querySurface.measure(MeasureSpec.makeMeasureSpec(contentWidth - statusWidth, MeasureSpec.EXACTLY), heightLimit)
+        statusRow.measure(MeasureSpec.makeMeasureSpec(statusWidth, MeasureSpec.EXACTLY), heightLimit)
+        val rowHeight = maxOf(querySurface.measuredHeight, statusRow.measuredHeight)
+        setMeasuredDimension(width, resolveSize(rowHeight + paddingTop + paddingBottom, heightMeasureSpec))
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        if (!inline) {
+            super.onLayout(changed, l, t, r, b)
+            return
+        }
+
+        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+        val queryLeft = paddingLeft + if (rtl) statusRow.measuredWidth else 0
+        val statusLeft = paddingLeft + if (rtl) 0 else querySurface.measuredWidth
+        val bottom = height - paddingBottom
+        // A wrapping status can grow up without moving the retained editor from the usable edge.
+        querySurface.layout(queryLeft, bottom - querySurface.measuredHeight,
+            queryLeft + querySurface.measuredWidth, bottom)
+        val statusTop = paddingTop + (bottom - paddingTop - statusRow.measuredHeight) / 2
+        statusRow.layout(statusLeft, statusTop, statusLeft + statusRow.measuredWidth, statusTop + statusRow.measuredHeight)
     }
 }

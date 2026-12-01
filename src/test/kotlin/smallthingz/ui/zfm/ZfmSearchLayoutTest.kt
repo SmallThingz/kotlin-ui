@@ -42,6 +42,23 @@ class ZfmSearchLayoutTest {
         }
     }
 
+    @Test fun compactChromeLeavesASeparateWideQueryBudgetOnLandscapePhone() {
+        val target = 132 // 48 dp at the captured 440 dpi.
+        val width = 2307
+        val status = compactSearchStatusWidth(width, 400, target, 1f)
+        assertEquals(660, status)
+        assertEquals(1647, width - status)
+        assertEquals(status, compactSearchStatusWidth(13 * target, 5 * target, target, 1f))
+    }
+
+    @Test fun compactChromeFallsBackForNarrowTallOrLargeFontWindows() {
+        val target = 48
+        assertEquals(0, compactSearchStatusWidth(13 * target - 1, 150, target, 1f))
+        assertEquals(0, compactSearchStatusWidth(800, 5 * target + 1, target, 1f))
+        assertEquals(0, compactSearchStatusWidth(800, target - 1, target, 1f))
+        assertEquals(0, compactSearchStatusWidth(800, 150, target, 2f))
+    }
+
     @Test fun scaledEditorMetricsDoNotChangeRowPlacement() {
         assertEquals(layout(), ZfmSearchLayout.measure(
             availableWidth = 360, queryTextWidth = 200, hintTextWidth = 200,
