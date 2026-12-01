@@ -32,11 +32,13 @@ class GalleryViewerChromeBackdrop(
             require(rect.isFinite && !rect.isEmpty && rect.left >= 0f && rect.top >= 0f &&
                 rect.right <= width && rect.bottom <= height)
         }
-        this@GalleryViewerChromeBackdrop.groups.forEach {
+        // Duplicate contours can change Android's antialiased edge coverage even
+        // with one drawPath call. Collapse repeated entries before adding their outlines.
+        this@GalleryViewerChromeBackdrop.groups.distinct().forEach {
             checked(it)
             addRoundRect(it.left, it.top, it.right, it.bottom, radiusPx, radiusPx, Path.Direction.CW)
         }
-        this@GalleryViewerChromeBackdrop.notices.forEach {
+        this@GalleryViewerChromeBackdrop.notices.distinct().forEach {
             checked(it)
             addRect(it.left, it.top, it.right, it.bottom, Path.Direction.CW)
         }
