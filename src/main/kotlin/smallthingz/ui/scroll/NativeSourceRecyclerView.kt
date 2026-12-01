@@ -283,7 +283,10 @@ class NativeSourceRecyclerView(context: Context) : RecyclerView(context) {
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        if (visibility != VISIBLE) resetScrollIndicator()
+        if (visibility != VISIBLE) {
+            sourceOverscroll?.releaseStretchRenderer()
+            resetScrollIndicator()
+        } else invalidate()
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {

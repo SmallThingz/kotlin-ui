@@ -275,6 +275,12 @@ class NativeOnboardingPlacedPagerViewport(
         super.onAttachedToWindow()
     }
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) overscroll.releaseStretchRenderer()
+        else invalidate()
+    }
+
     override fun onDetachedFromWindow() {
         focusedDescendant = null
         focusGeneration++

@@ -321,6 +321,11 @@ open class NativeAxisOverscroll(
         effectGeneration++
         scrollCycle = false
         forEachEffect(includeNegation = true) { it.finish() }
+        releaseStretchRenderer()
+    }
+
+    /** A hidden window can stay attached. A later hardware draw records its content again. */
+    fun releaseStretchRenderer() {
         if (Build.VERSION.SDK_INT >= 31) stretchRenderer?.dispose()
         stretchRenderer = null
     }
