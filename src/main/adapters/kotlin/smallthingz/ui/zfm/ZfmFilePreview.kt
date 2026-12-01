@@ -16,8 +16,10 @@ class ZfmFilePreview(
     theme: ZfmTheme,
     private val fallback: Drawable,
 ) : NativeSurface(context, theme.cardStyle()) {
+    private val recipe = theme.fileGrid
     private val fallbackTint = ColorStateList.valueOf(theme.muted)
     private var hasBitmap = false
+    private var compact = false
     private val image = ImageView(context).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         isClickable = false
@@ -33,7 +35,14 @@ class ZfmFilePreview(
         showFallback()
     }
 
-    /** Paint changes never change the square slot, listeners or ownership of the supplied raster. */
+    /** Opt-in geometry only; the existing constructor keeps the default square presentation. */
+    fun bindCompact(value: Boolean) {
+        if (compact == value) return
+        compact = value
+        requestLayout()
+    }
+
+    /** Paint changes never change the slot, listeners or ownership of the supplied raster. */
     fun bindBitmap(bitmap: Bitmap) {
         hasBitmap = true
         image.imageTintList = null
@@ -63,7 +72,7 @@ class ZfmFilePreview(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = resolveSize(dp(96), widthMeasureSpec)
-        val height = resolveSize(width, heightMeasureSpec)
+        val height = resolveSize(recipe.previewHeightPx(width, compact), heightMeasureSpec)
         fitFallback(width, height)
         super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
