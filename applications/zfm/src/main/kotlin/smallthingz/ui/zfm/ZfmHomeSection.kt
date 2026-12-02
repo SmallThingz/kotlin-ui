@@ -3,8 +3,11 @@ package smallthingz.ui.zfm
 import android.content.Context
 import android.view.View
 import android.widget.LinearLayout
+import smallthingz.ui.components.NativeButtonColorRole
 import smallthingz.ui.components.NativeDividerLayout
 import smallthingz.ui.components.NativeGroupLayout
+import smallthingz.ui.components.NativeScreenSpacing
+import smallthingz.ui.text.NativeTypographyRole
 import smallthingz.ui.text.view.ParagraphView
 import kotlin.math.roundToInt
 
@@ -16,12 +19,10 @@ class ZfmHomeSection(
     val body: View,
     val action: View? = null,
 ) : LinearLayout(context) {
-    private val headingGap = (theme.appearance.settingsSelectors.retentionSection.stackedGapDp *
-        theme.density.density).roundToInt()
-    private val headingInset = (theme.appearance.settingsSelectors.retentionSection.sideInsetDp *
-        theme.density.density).roundToInt()
-    val heading = ParagraphView(context, theme.appearance.settingsSelectors.sectionTitle,
-        theme.density, theme.fontResolver, theme.ink).apply {
+    private val headingGap = (NativeScreenSpacing.CONTROL_GAP_DP * theme.density.density).roundToInt()
+    private val headingInset = (NativeScreenSpacing.HORIZONTAL_DP * theme.density.density).roundToInt()
+    val heading = ParagraphView(context, theme.typography[NativeTypographyRole.TITLE_SMALL],
+        theme.density, theme.fontResolver, theme.muted).apply {
         setText(title)
         isAccessibilityHeading = true
         setPaddingRelative(headingInset, headingGap, headingInset, headingGap)
@@ -64,9 +65,12 @@ class ZfmHomeSection(
         /** Neutral section maintenance keeps the common minimum touch target and wrapping label. */
         fun action(context: Context, theme: ZfmTheme, label: String, onClick: () -> Unit) =
             theme.buttons.neutralText.let { recipe ->
-                theme.button(context, label, recipe = recipe.copy(surface = recipe.surface.copy(
-                    minimumHeightDp = maxOf(recipe.surface.minimumHeightDp, recipe.minimumTouchTargetDp),
-                    alignContentStart = true)), foreground = theme.ink, onClick = onClick)
+                theme.button(context, label, recipe = recipe.copy(
+                    surface = recipe.surface.copy(
+                        minimumHeightDp = maxOf(recipe.surface.minimumHeightDp, recipe.minimumTouchTargetDp),
+                        alignContentStart = true),
+                    enabledPaint = recipe.enabledPaint.copy(content = NativeButtonColorRole.MUTED),
+                ), onClick = onClick)
             }
     }
 }
