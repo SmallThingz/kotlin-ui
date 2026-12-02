@@ -11,6 +11,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Space
+import smallthingz.ui.components.NativeApplicationGridSizing
 import smallthingz.ui.components.NativeScreenSpacing
 import smallthingz.ui.components.NativeToolbarActionTone
 import smallthingz.ui.reverb.ReverbTitledTopBarLayout
@@ -245,17 +246,21 @@ private class ZfmHomePanes(context: Context, private val density: Float) : Linea
 }
 
 /** Category columns fit the measured width and scale down in number when larger type needs room. */
-class ZfmHomeCategoryGrid(context: Context) : GridLayout(context) {
+class ZfmHomeCategoryGrid @JvmOverloads constructor(
+    context: Context,
+    private val compactTiles: Boolean = false,
+) : GridLayout(context) {
     private var columns = 0
     private var children = -1
     private var bottomFirst = true
-    private var columnLimit = 2
+    private var columnLimit = if (compactTiles) NativeApplicationGridSizing.maxColumns else 2
 
-    internal fun minimumCellWidth() = (168f * resources.displayMetrics.density *
-        resources.configuration.fontScale.coerceAtLeast(1f)).roundToInt().coerceAtLeast(1)
+    internal fun minimumCellWidth() = ((if (compactTiles) NativeApplicationGridSizing.cellMinWidthDp else 168f) *
+        resources.displayMetrics.density * resources.configuration.fontScale.coerceAtLeast(1f))
+        .roundToInt().coerceAtLeast(1)
 
     internal fun bindWideColumns(wide: Boolean) {
-        val limit = if (wide) 4 else 2
+        val limit = if (compactTiles) NativeApplicationGridSizing.maxColumns else if (wide) 4 else 2
         if (columnLimit == limit) return
         columnLimit = limit
         forceLayout()
@@ -277,7 +282,9 @@ class ZfmHomeCategoryGrid(context: Context) : GridLayout(context) {
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val available = View.MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
-        val next = (available / minimumCellWidth()).coerceIn(1, columnLimit)
+        val next = if (compactTiles) NativeApplicationGridSizing.columns(
+            available / resources.displayMetrics.density, resources.configuration.fontScale,
+        ) else (available / minimumCellWidth()).coerceIn(1, columnLimit)
         if (columns != next || children != childCount) {
             columnCount = UNDEFINED
             val rows = (childCount + next - 1) / next
