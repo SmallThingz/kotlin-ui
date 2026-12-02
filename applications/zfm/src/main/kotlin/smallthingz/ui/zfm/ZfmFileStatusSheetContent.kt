@@ -23,6 +23,11 @@ class ZfmFileStatusSheetContent(
         val recipe = theme.appearance.modals.sheet
         fun dp(value: Float) = (value * theme.density.density).roundToInt()
         val sharedInsetDp = recipe.bodyGapDp.roundToInt()
+        val focusClearanceDp = recipe.actionsGapDp.roundToInt().coerceAtLeast(0)
+        // The viewport is inside the sheet's padding. Its focus corner must fit
+        // within content clearance instead of reusing the outer sheet radius.
+        val focusRadiusDp = (recipe.radiusDp - recipe.horizontalPaddingDp).roundToInt()
+            .coerceIn(0, focusClearanceDp)
         val footer = FrameLayout(context).apply {
             setPaddingRelative(0, dp(recipe.bodyGapDp), 0, 0)
             addView(actions, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END))
@@ -36,16 +41,16 @@ class ZfmFileStatusSheetContent(
         bodyScroll = body.parent as ScrollView
         bodyScroll.apply {
             defaultFocusHighlightEnabled = false
-            background = ControlStyle(context, theme.palette).background(radius = recipe.radiusDp.roundToInt())
-            // Vertical space stays in the shared inset and footer gap. The reserved
-            // body slice therefore contains content even when the footer must scroll.
-            val focusClearance = dp(recipe.actionsGapDp)
+            background = ControlStyle(context, theme.palette).background(radius = focusRadiusDp)
+            // Keep the shared minimum body allocation available for content,
+            // including when an oversized footer needs its own scroll viewport.
+            val focusClearance = dp(focusClearanceDp.toFloat())
             setPaddingRelative(focusClearance, 0, focusClearance, 0)
             clipToPadding = true
         }
         (footer.parent as ScrollView).apply {
             defaultFocusHighlightEnabled = false
-            background = ControlStyle(context, theme.palette).background(radius = recipe.radiusDp.roundToInt())
+            background = ControlStyle(context, theme.palette).background(radius = focusRadiusDp)
         }
         addView(bounded, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
