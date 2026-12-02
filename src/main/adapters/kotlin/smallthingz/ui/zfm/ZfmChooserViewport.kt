@@ -127,6 +127,9 @@ class ZfmChooserViewport(
      * while prior committed bounds remain available and before the next layout. Geometry changes
      * must request layout before publication. Input/focus cancellation still wins over placement.
      * Multiple publications before layout keep the last committed visible-key snapshot.
+     * A visible, enabled root with keyboard focus leads that snapshot. When keyboard focus is
+     * outside the chooser or absent, a directly accessibility-focused root can lead instead.
+     * The other visible roots retain their reading-edge order for fallback.
      * Direction changes preserve a surviving visible key; they never request a second initial edge.
      */
     fun publish(items: List<ZfmChooserRoot>, bottomFirst: Boolean = this.bottomFirst): Boolean {
@@ -150,7 +153,15 @@ class ZfmChooserViewport(
                 clipTop = if (clipToPadding) paddingTop else 0,
                 clipBottom = if (clipToPadding) paddingBottom else 0,
             )
-            pending = Pending(ticket, anchor, scrollPositions())
+            // Do not let an unowned reading-edge anchor hide an already visible focus owner.
+            // Keep its original offset and the other candidates for ordinary removal fallback.
+            val owner = if (hasFocus()) focusedRoot() else roots.items.firstOrNull { it.view.isAccessibilityFocused }
+            val focusedKey = owner?.takeIf { it.view.isShown && it.view.isEnabled }?.key
+            val focusedAnchor = anchor.visible.firstOrNull { it.key == focusedKey }
+            val preferred = if (focusedAnchor == null) anchor else anchor.copy(
+                visible = listOf(focusedAnchor) + anchor.visible.filterNot { it.key == focusedKey },
+            )
+            pending = Pending(ticket, preferred, scrollPositions())
         }
         this.bottomFirst = bottomFirst
         publicationNeedsLayout = true

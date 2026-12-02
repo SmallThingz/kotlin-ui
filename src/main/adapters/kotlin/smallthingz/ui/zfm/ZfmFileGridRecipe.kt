@@ -6,6 +6,7 @@ import android.os.Build
 import android.text.BoringLayout
 import android.text.Layout
 import android.text.TextPaint
+import android.text.TextUtils
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.text.font.FontStyle
@@ -23,6 +24,37 @@ data class ZfmFileGridRecipe(
     val metadataGapDp: Int = 4,
 ) {
     init { require(metadataGapDp >= 0) }
+
+    /** Category Search keeps this geometry while its keyboard opens and closes. */
+    fun compactMediaSearch(landscape: Boolean, fontScale: Float): Boolean =
+        landscape && fontScale.isFinite() && fontScale > 0f && fontScale <= 1.15f
+
+    val compactVerticalPaddingDp: Int get() = 2
+    val compactLabelGapDp: Int get() = 3
+    val compactMetadataGapDp: Int get() = minOf(metadataGapDp, 1)
+
+    /** The width remains the thumbnail request bound; only its presentation height changes. */
+    fun previewHeightPx(width: Int, compact: Boolean): Int {
+        require(width >= 0)
+        return if (compact) ((width.toLong() * 9 + 8) / 16).toInt() else width
+    }
+
+    /** Keep the owner's filename View; one-line layout bypasses its two-line fitting recipe. */
+    fun bindCompactFilename(label: ZfmFilenameText, name: String, compact: Boolean) {
+        label.setSingleLine(compact)
+        label.maxLines = if (compact) 1 else 2
+        label.ellipsize = if (compact) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
+        // The previous two-line fit may contain a synthetic newline or ellipsis.
+        // The owner has already bound this SAME raw name through bindName.
+        if (!TextUtils.equals(label.text, name)) label.text = name
+        label.requestLayout()
+    }
+
+    /** Opt-in for a preview that pays the measured extra caption height before drawing. */
+    fun bindCompactFilename(label: ZfmFilenameText, name: String, compact: Boolean,
+        twoLineCompact: Boolean) {
+        bindCompactFilename(label, name, compact && !twoLineCompact)
+    }
 
     /** Cache per configuration; callers subtract their own viewport insets before choosing spans. */
     fun minimumCellWidthPx(context: Context, horizontalPaddingDp: Int = 8): Int {

@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.text.Layout
 import android.view.View
 import android.widget.ImageView
 import smallthingz.ui.components.NativeSurface
+import java.lang.ref.WeakReference
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -16,8 +18,15 @@ class ZfmFilePreview(
     theme: ZfmTheme,
     private val fallback: Drawable,
 ) : NativeSurface(context, theme.cardStyle()) {
+    private val recipe = theme.fileGrid
     private val fallbackTint = ColorStateList.valueOf(theme.muted)
     private var hasBitmap = false
+    private var compact = false
+    private var compactCaption: ZfmFilenameText? = null
+    private var compactCaptionName = ""
+    private data class CaptionMeasurement(val width: Int, val heightSpec: Int,
+        val previewHeight: Int, val layout: WeakReference<Layout>, val credit: Int)
+    private var captionMeasurement: CaptionMeasurement? = null
     private val image = ImageView(context).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         isClickable = false
@@ -33,13 +42,45 @@ class ZfmFilePreview(
         showFallback()
     }
 
-    /** Paint changes never change the square slot, listeners or ownership of the supplied raster. */
+    /** Opt-in geometry only; the existing constructor keeps the default square presentation. */
+    fun bindCompact(value: Boolean) {
+        if (compact == value && compactCaption == null) return
+        compactCaption?.let { recipe.bindCompactFilename(it, compactCaptionName, value) }
+        compactCaption = null
+        captionMeasurement = null
+        compact = value
+        fitBitmapToPresentation()
+        requestLayout()
+    }
+
+    /** Same-owner caption and preview must have the same inner width; no child is moved. */
+    fun bindCompactCaption(value: Boolean, caption: ZfmFilenameText, name: String) {
+        if (compact == value && compactCaption === caption && compactCaptionName == name) return
+        compact = value
+        fitBitmapToPresentation()
+        compactCaption = caption
+        compactCaptionName = name
+        captionMeasurement = null
+        recipe.bindCompactFilename(caption, name, value)
+        requestLayout()
+    }
+
+    /** Paint changes never change the slot, listeners or ownership of the supplied raster. */
     fun bindBitmap(bitmap: Bitmap) {
         hasBitmap = true
         image.imageTintList = null
-        image.scaleType = ImageView.ScaleType.CENTER_CROP
+        fitBitmapToPresentation()
         image.setPadding(0, 0, 0, 0)
         image.setImageBitmap(bitmap)
+    }
+
+    private fun fitBitmapToPresentation() {
+        if (hasBitmap) {
+            // The shallow Search slot must retain identifying content in diagrams
+            // and screenshots. Its measured slot and existing raster owner stay fixed.
+            image.scaleType = if (compact) ImageView.ScaleType.FIT_CENTER
+                else ImageView.ScaleType.CENTER_CROP
+        }
     }
 
     fun showFallback() {
@@ -51,19 +92,58 @@ class ZfmFilePreview(
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+    private val minimumFallbackSidePx get() = dp(32)
 
     private fun fitFallback(width: Int, height: Int) {
         if (hasBitmap) return
         val side = min(width, height).coerceAtLeast(0)
-        val glyph = (side * 0.4f).roundToInt().coerceIn(dp(32), dp(72)).coerceAtMost(side)
+        val glyph = (side * 0.4f).roundToInt().coerceIn(minimumFallbackSidePx, dp(72)).coerceAtMost(side)
         val horizontal = (width - glyph).coerceAtLeast(0) / 2
         val vertical = (height - glyph).coerceAtLeast(0) / 2
         image.setPadding(horizontal, vertical, horizontal, vertical)
     }
 
+    private fun captionHeightCredit(width: Int, previewHeight: Int, heightSpec: Int): Int {
+        val caption = compactCaption ?: return 0
+        val exactWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
+        val naturalHeight = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        caption.measure(exactWidth, naturalHeight)
+        captionMeasurement?.let {
+            if (it.width == width && it.heightSpec == heightSpec && it.previewHeight == previewHeight &&
+                it.layout.get() === caption.layout) return it.credit
+        }
+        // Both measurements use this SAME shaped/fitted View, before its parent draws it.
+        // Their difference includes font fallback, leading and padding, not a font-size proxy.
+        recipe.bindCompactFilename(caption, compactCaptionName, true)
+        caption.measure(exactWidth, naturalHeight)
+        val singleLineHeight = caption.measuredHeight
+        recipe.bindCompactFilename(caption, compactCaptionName, true, twoLineCompact = true)
+        caption.measure(exactWidth, naturalHeight)
+        val addedHeight = (caption.measuredHeight - singleLineHeight).coerceAtLeast(0)
+        val paidHeight = previewHeight - addedHeight
+        val floor = minimumFallbackSidePx.coerceAtMost(previewHeight)
+        val credit = if (paidHeight >= floor && resolveSize(paidHeight, heightSpec) == paidHeight) {
+            addedHeight
+        } else {
+            // An exact external height cannot pay a second line; keep the old presentation.
+            recipe.bindCompactFilename(caption, compactCaptionName, true)
+            caption.measure(exactWidth, naturalHeight)
+            0
+        }
+        // Cache the chosen Layout, including a one-line fallback. A width/constraint or
+        // actual typography/layout replacement reopens measurement; unchanged passes do not
+        // alternate text modes or repeatedly rewrite a fitted filename.
+        captionMeasurement = caption.layout?.let {
+            CaptionMeasurement(width, heightSpec, previewHeight, WeakReference(it), credit)
+        }
+        return credit
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = resolveSize(dp(96), widthMeasureSpec)
-        val height = resolveSize(width, heightMeasureSpec)
+        val baseHeight = resolveSize(recipe.previewHeightPx(width, compact), heightMeasureSpec)
+        val credit = if (compact) captionHeightCredit(width, baseHeight, heightMeasureSpec) else 0
+        val height = baseHeight - credit
         fitFallback(width, height)
         super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
