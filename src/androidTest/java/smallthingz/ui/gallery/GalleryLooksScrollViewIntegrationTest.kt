@@ -54,7 +54,58 @@ class GalleryLooksScrollViewIntegrationTest {
                 assertFalse(f.scroll.isHorizontalScrollBarEnabled)
                 assertFalse(f.scroll.isVerticalScrollBarEnabled)
                 assertTrue(f.scroll.clipIndicatorContentToBottomPadding)
+                assertTrue(f.scroll.isHorizontalFadingEdgeEnabled)
+                assertEquals((12 * context.resources.displayMetrics.density + .5f).toInt(),
+                    f.scroll.horizontalFadingEdgeLength)
             }
+        }
+    }
+
+    @Test fun overflowFadeChangesOnlyAvailableContentEdgesAndPreservesIndicatorGutter() = main {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (dark in listOf(false, true)) for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+            val palette = GalleryDesign.palette(context, dark).pageControls.copy(surfacePreset = null)
+            val f = Fixture(context, palette)
+            f.scroll.layoutDirection = direction
+            f.scroll.clipToPadding = false
+            f.place()
+            val width = f.scroll.width
+            val range = f.child.width - width
+            val fade = f.scroll.horizontalFadingEdgeLength
+            assertTrue(fade > 0 && fade * 2 < width)
+            for (offset in listOf(0, range / 2, range)) {
+                f.scroll.scrollTo(offset, 0)
+                assertEquals(offset, f.scroll.scrollX)
+                f.scroll.isHorizontalFadingEdgeEnabled = false
+                val plain = f.pixels()
+                f.scroll.isHorizontalFadingEdgeEnabled = true
+                val faded = f.pixels()
+                val row = 20 * width
+                assertEquals("Probe samples actual preset content", palette.accent, plain[row + width / 2])
+                assertEquals("Left edge fades only with content remaining to the left", offset > 0,
+                    (0 until fade).any { plain[row + it] != faded[row + it] })
+                assertEquals("Right edge fades only with content remaining to the right", offset < range,
+                    (width - fade until width).any { plain[row + it] != faded[row + it] })
+                for (x in fade until width - fade) {
+                    assertEquals("Interior content stays unchanged", plain[row + x], faded[row + x])
+                }
+                for (y in f.scroll.height - f.scroll.paddingBottom until f.scroll.height) {
+                    for (x in 0 until width) {
+                        assertEquals("Platform fade must not alter the indicator gutter",
+                            plain[y * width + x], faded[y * width + x])
+                    }
+                }
+                assertEquals(offset, f.scroll.scrollX)
+                assertSame(f.scroll, f.child.parent)
+            }
+            f.child.layoutParams = f.child.layoutParams.apply { this.width = 20 }
+            f.place()
+            assertFalse(f.scroll.canScrollHorizontally(-1))
+            assertFalse(f.scroll.canScrollHorizontally(1))
+            f.scroll.isHorizontalFadingEdgeEnabled = false
+            val fitting = f.pixels()
+            f.scroll.isHorizontalFadingEdgeEnabled = true
+            assertArrayEquals("Fitting content receives no fade", fitting, f.pixels())
         }
     }
 

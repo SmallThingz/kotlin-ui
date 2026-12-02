@@ -29,6 +29,9 @@ open class GalleryLooksScrollView(
 
     init {
         clipIndicatorContentToBottomPadding = true
+        // Native fading follows the remaining physical scroll range, including RTL.
+        // Keep a partial preset distinct from the adjacent fixed Saved looks action.
+        isHorizontalFadingEdgeEnabled = true
         bindAppearance(palette)
     }
 
@@ -42,6 +45,8 @@ open class GalleryLooksScrollView(
 
     /** Call before an intrinsic fit probe as well as ordinary measurement. */
     fun refreshIndicatorGutter(): Int {
+        val fade = (12 * resources.displayMetrics.density + .5f).toInt()
+        if (horizontalFadingEdgeLength != fade) setFadingEdgeLength(fade)
         val gutter = galleryIndicatorStyle.horizontalContentGutterPx(resources.displayMetrics.density)
         if (paddingBottom != gutter) setPadding(paddingLeft, paddingTop, paddingRight, gutter)
         return gutter
