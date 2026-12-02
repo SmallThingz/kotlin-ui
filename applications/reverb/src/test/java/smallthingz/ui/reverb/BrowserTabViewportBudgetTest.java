@@ -25,7 +25,7 @@ import smallthingz.ui.components.NativeStandardIconButtonView;
 
 /** Exact short-host component budget. Synthetic preview is explicitly NOT real-page evidence. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, qualifiers = "mdpi")
+@Config(sdk = 35, application = BrowserTabRootDispatchTest.BrowserHostApplication.class, qualifiers = "mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class BrowserTabViewportBudgetTest {
     @Test public void exact1000x782At421dpiKeepsHeaderCloseAndPreviewBudget() throws Exception {
@@ -57,6 +57,7 @@ public class BrowserTabViewportBudgetTest {
             try {
                 panel.measure(View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(782, View.MeasureSpec.EXACTLY));
                 panel.layout(0, 0, 1000, 782);
+                assertEquals("Resolved panel direction", direction, panel.getLayoutDirection());
                 ReverbBrowserPanelSettingRow row = descendants(panel, ReverbBrowserPanelSettingRow.class).get(0);
                 NativeStandardIconButtonView close = descendants(panel, NativeStandardIconButtonView.class).get(0);
                 Rect rowBounds = relative(panel, row), closeBounds = relative(panel, close);

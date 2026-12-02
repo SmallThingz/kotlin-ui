@@ -41,15 +41,18 @@ class NativeClickableRowMotionHostTest {
         val host = NativePageTransition.InputRoot(context)
         val background = FrameLayout(context)
         val page = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        host.addView(background, FrameLayout.LayoutParams(-1, -1))
-        host.addView(page, FrameLayout.LayoutParams(-1, -1))
+        // Back belongs to persistent chrome. Only the page viewport participates in the preview.
+        val viewport = FrameLayout(context)
+        host.addView(viewport, FrameLayout.LayoutParams(-1, -1).apply { topMargin = 48 })
+        viewport.addView(background, FrameLayout.LayoutParams(-1, -1))
+        viewport.addView(page, FrameLayout.LayoutParams(-1, -1))
         val theme = ControlTheme.resolve(context, false)
         val values = mutableListOf<Boolean>()
         var opens = 0
         var details = 0
         var backs = 0
         var lease: AutoCloseable? = null
-        val panels = NativePageTransition.Panels(host)
+        val panels = NativePageTransition.Panels(viewport)
         val toggle = ToggleRow(context, ToggleState("Fixture toggle", checked, true, "Details"), theme) {
             values += it
         }
@@ -66,13 +69,13 @@ class NativeClickableRowMotionHostTest {
                 opens++
             })
         dropdown.bind(DropdownContent("Fixture choice", 1, listOf(1, 2)) { "Option $it" }, false, colors)
-        val back = NativeTopBarAction(context, 1f, { page }, "Back", initialTint = theme.colors.ink).apply {
+        val back = NativeTopBarAction(context, 1f, { host }, "Back", initialTint = theme.colors.ink).apply {
             bindAction(1f, true, theme.colors.ink, theme.colors.ink) {
                 backs++
                 panels.cancelPreview(onFinished = { lease?.close(); lease = null })
             }
         }
-        page.addView(back, LinearLayout.LayoutParams(48, 48))
+        host.addView(back, FrameLayout.LayoutParams(48, 48))
         page.addView(toggle.view, LinearLayout.LayoutParams(-1, 72))
         page.addView(dropdown, LinearLayout.LayoutParams(-1, 80))
         context.setContentView(host)
@@ -83,10 +86,10 @@ class NativeClickableRowMotionHostTest {
         host.layout(0, 0, 360, 600)
         val oldScale = ValueAnimator.getDurationScale()
         setScale(1f)
-        fun activate(view: View, action: Int = AccessibilityNodeInfo.ACTION_CLICK) {
+        fun activate(view: View, action: Int = AccessibilityNodeInfo.ACTION_CLICK): Boolean {
             assertTrue("Exercise an attached, partly visible real control", view.isAttachedToWindow)
             assertTrue(view.getGlobalVisibleRect(Rect()))
-            view.performAccessibilityAction(action, null)
+            return view.performAccessibilityAction(action, null)
         }
         fun rowActions() {
             activate(toggle.view)
@@ -116,7 +119,8 @@ class NativeClickableRowMotionHostTest {
             preview()
             rowActions()
             counts(1)
-            activate(back.accessibilityAction)
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, page.importantForAccessibility)
+            assertTrue("Persistent Back accepts the accessibility click", activate(back.accessibilityAction))
             assertEquals(1, backs)
             assertNotNull(lease)
             rowActions() // Reversal has started; input remains blocked until its completion.

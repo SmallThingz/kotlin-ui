@@ -54,10 +54,10 @@ class ReverbIncidentsHeaderMotionHostTest {
         ShadowChoreographer.setPaused(previousFramePaused)
     }
 
-    @Test fun standaloneHeaderDefersNonBackEffectsUntilMotionSettles() = verifyAdmission(false)
-    @Test fun sourceBoundHeaderDefersNonBackEffectsUntilMotionSettles() = verifyAdmission(true)
+    @Test fun standaloneHeaderRejectsHiddenSemanticClicksAndGuardsRetainedCallbacks() = verifyAdmission(false)
+    @Test fun sourceBoundHeaderRejectsHiddenSemanticClicksAndGuardsRetainedCallbacks() = verifyAdmission(true)
 
-    @Test fun occurrenceEffectsWaitForMotionButBackRemainsAvailable() =
+    @Test fun occurrenceMutationsWaitForSettlementWhileRetainedBackCanCancelPreview() =
         verifyAdmission(sourceBound = true, occurrences = true)
 
     private fun verifyAdmission(sourceBound: Boolean, occurrences: Boolean = false) {
@@ -120,10 +120,33 @@ class ReverbIncidentsHeaderMotionHostTest {
                     val group = bar.getChildAt(2) as NativeGroupLayout
                     val destructive = group.pointerContent.getChildAt(0) as ReverbToolbarActionView
                     val select = group.pointerContent.getChildAt(1) as ReverbToolbarActionView
-                    fun click(action: ReverbToolbarActionView) {
+                    fun clickSettled(action: ReverbToolbarActionView) {
+                        assertNull(lease)
                         val view = action.accessibilityAction
-                        assertTrue("Retained action remains visible", view.getGlobalVisibleRect(Rect()))
+                        assertTrue(view.getGlobalVisibleRect(Rect()))
                         assertTrue(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                        place()
+                    }
+                    fun clickIncomingDuringCancellation(action: ReverbToolbarActionView) {
+                        assertNotNull(lease)
+                        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                            background.importantForAccessibility)
+                        val view = action.accessibilityAction
+                        assertTrue(view.getGlobalVisibleRect(Rect()))
+                        assertTrue("Restored incoming action must accept its accessibility click",
+                            view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                        place()
+                    }
+                    fun checkHiddenRequestAndDeliverRetainedClick(action: ReverbToolbarActionView) {
+                        assertNotNull(lease)
+                        val view = action.accessibilityAction
+                        assertTrue("Outgoing action is still drawn", view.getGlobalVisibleRect(Rect()))
+                        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
+                            panel.importantForAccessibility)
+                        assertFalse(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+                        // Enter the real listener directly to test admission at callback delivery.
+                        // Touch, system Back and accessibility dispatch are separate entry points.
+                        assertTrue(view.performClick())
                         place()
                     }
                     fun preview() {
@@ -168,7 +191,7 @@ class ReverbIncidentsHeaderMotionHostTest {
                         assertFalse(body.performLongClick())
                         assertFalse(heading.performLongClick())
                         assertFalse(panel.selectionActive)
-                        click(back)
+                        checkHiddenRequestAndDeliverRetainedClick(back)
                         assertEquals(1, backs)
                         assertNotNull(lease)
                         check.performClick()
@@ -185,49 +208,49 @@ class ReverbIncidentsHeaderMotionHostTest {
                     }
 
                     preview()
-                    click(select)
-                    click(destructive)
+                    checkHiddenRequestAndDeliverRetainedClick(select)
+                    checkHiddenRequestAndDeliverRetainedClick(destructive)
                     assertEquals(listOf(false), modes)
                     assertFalse(panel.selectionActive)
                     assertNull(clearSheet())
                     assertTrue(deleted.isEmpty())
-                    click(back) // Back still reverses the live preview, without bypassing settlement.
+                    checkHiddenRequestAndDeliverRetainedClick(back) // The retained Back callback starts cancellation.
                     assertEquals(1, backs)
                     assertNotNull(lease)
-                    click(select)
-                    click(destructive)
+                    clickIncomingDuringCancellation(select)
+                    clickIncomingDuringCancellation(destructive)
                     assertFalse(panel.selectionActive)
                     assertNull(clearSheet())
                     settleCancellation()
 
-                    click(select)
+                    clickSettled(select)
                     assertTrue(panel.selectionActive)
-                    click(select)
+                    clickSettled(select)
                     assertEquals("1 selected", title.getText())
                     preview()
-                    click(destructive)
-                    click(select) // Must not silently deselect the existing selection.
+                    checkHiddenRequestAndDeliverRetainedClick(destructive)
+                    checkHiddenRequestAndDeliverRetainedClick(select) // Must not silently deselect the existing selection.
                     assertEquals("1 selected", title.getText())
                     assertTrue(deleted.isEmpty())
-                    click(back) // Clearing selection remains available while the page is moving.
+                    checkHiddenRequestAndDeliverRetainedClick(back) // The retained Back callback consumes selection first.
                     assertFalse(panel.selectionActive)
                     assertEquals(1, backs)
                     assertNotNull(lease)
-                    click(select)
-                    click(destructive)
+                    checkHiddenRequestAndDeliverRetainedClick(select)
+                    checkHiddenRequestAndDeliverRetainedClick(destructive)
                     assertFalse(panel.selectionActive)
                     assertNull(clearSheet())
-                    click(back)
+                    checkHiddenRequestAndDeliverRetainedClick(back)
                     assertEquals(2, backs)
                     settleCancellation()
 
-                    click(select)
-                    click(select)
-                    click(destructive)
+                    clickSettled(select)
+                    clickSettled(select)
+                    clickSettled(destructive)
                     assertEquals(listOf(listOf(history.rows.single().target)), deleted)
                     assertFalse(panel.selectionActive)
                     assertEquals(listOf(false, true, false, true, false), modes)
-                    click(destructive) // Ordinary settled Clear opens its existing confirmation only.
+                    clickSettled(destructive) // Ordinary settled Clear opens its existing confirmation only.
                     assertNotNull(clearSheet())
                     assertEquals(1, deleted.size) // Never confirm a clear or touch a backend.
                 } finally {

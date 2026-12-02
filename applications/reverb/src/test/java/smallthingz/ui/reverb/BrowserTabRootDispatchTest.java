@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.Looper;
@@ -36,10 +37,18 @@ import smallthingz.ui.components.NativeStandardIconButtonView;
 
 /** Mounted root-dispatched finger input. No direct leaf dispatch, performClick or listener calls. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, application = Application.class, qualifiers = "en-rUS-w380dp-h297dp-421dpi")
+@Config(sdk = 35, application = BrowserTabRootDispatchTest.BrowserHostApplication.class, qualifiers = "en-rUS-w380dp-h297dp-421dpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 public class BrowserTabRootDispatchTest {
+    /** The shipping Reverb manifest enables RTL for all views in the host. */
+    public static final class BrowserHostApplication extends Application {
+        @Override public void onCreate() {
+            super.onCreate();
+            getApplicationInfo().flags |= ApplicationInfo.FLAG_SUPPORTS_RTL;
+        }
+    }
+
     @Test public void fingerCornersRouteToCloseAndAdjacentTitleAndPreviewSelect() {
         new Instrumentation().setInTouchMode(true); // This synthetic VM only; never a device operation.
         ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup().visible();
@@ -67,6 +76,7 @@ public class BrowserTabRootDispatchTest {
                 activity.setContentView(root);
                 try {
                     root.measure(exact(1000), exact(782)); root.layout(0, 0, 1000, 782);
+                    assertEquals("Resolved panel direction", direction, panel.getLayoutDirection());
                     assertTrue("Real attached window required", panel.isAttachedToWindow() && panel.isShown() && panel.hasWindowFocus());
                     ReverbBrowserPanelSettingRow row = descendants(panel, ReverbBrowserPanelSettingRow.class).stream()
                         .filter(v -> v.getTitleView().getText().toString().equals("Alpha")).findFirst().orElseThrow();

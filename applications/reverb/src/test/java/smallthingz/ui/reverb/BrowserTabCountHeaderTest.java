@@ -34,7 +34,7 @@ import smallthingz.ui.components.NativeStandardIconButtonView;
 
 /** Focused offline rendering/geometry tests. No app launch, device, network or broad suite. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, qualifiers = "mdpi")
+@Config(sdk = 35, application = BrowserTabRootDispatchTest.BrowserHostApplication.class, qualifiers = "mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class BrowserTabCountHeaderTest {
     @Test public void eachCountHasDistinctInkAndOneUnchangingOutline() {
@@ -122,6 +122,7 @@ public class BrowserTabCountHeaderTest {
             try {
                 for (int width : new int[] {295, 296, 320, 719, 720}) {
                     layout(panel, width, 360);
+                    assertEquals("Resolved panel direction", direction, panel.getLayoutDirection());
                     ReverbBrowserPanelSettingRow row = descendants(panel, ReverbBrowserPanelSettingRow.class).get(0);
                     NativeStandardIconButtonView close = descendants(panel, NativeStandardIconButtonView.class).get(0);
                     float expected = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 14f, context.getResources().getDisplayMetrics());
@@ -168,6 +169,7 @@ public class BrowserTabCountHeaderTest {
                     config.densityDpi = density;
                     ReverbTheme next = ReverbDesign.INSTANCE.theme(context.createConfigurationContext(config), true);
                     panel.bindTheme(next); layout(panel, 900, 900);
+                    assertEquals("Resolved panel direction", direction, panel.getLayoutDirection());
                     NativeStandardIconButtonView close = descendants(panel, NativeStandardIconButtonView.class).get(0);
                     ReverbBrowserPanelSettingRow row = descendants(panel, ReverbBrowserPanelSettingRow.class).get(0);
                     assertSame("Keyed close is retained on theme rebind", retainedClose, close);
