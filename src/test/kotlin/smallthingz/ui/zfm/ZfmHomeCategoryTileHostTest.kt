@@ -3,6 +3,7 @@ package smallthingz.ui.zfm
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -126,6 +127,16 @@ class ZfmHomeCategoryTileHostTest {
                     layout(grid, 360)
                     assertEquals(4, grid.columnCount)
                     tiles.forEachIndexed { index, tile -> assertSame(tile, grid.getChildAt(index)) }
+                    val expectedDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                    assertTrue("Active category context must match ZFM's RTL-capable manifest",
+                        context.applicationInfo.flags and ApplicationInfo.FLAG_SUPPORTS_RTL != 0)
+                    assertEquals("Explicit grid direction must resolve before checking physical columns",
+                        expectedDirection, grid.layoutDirection)
+                    tiles.forEach { tile -> assertEquals("A category inherits its grid direction",
+                        expectedDirection, tile.layoutDirection) }
+                    println("HOME_CATEGORY_DIRECTION rtl=$rtl bottomFirst=$bottomFirst " +
+                        "grid=${grid.layoutDirection} children=${tiles.map { it.layoutDirection }} " +
+                        "bounds=${tiles.map { "${it.left}..${it.right},${it.top}..${it.bottom}" }}")
                     if (rtl) assertTrue(tiles[0].left >= tiles[1].right)
                     else assertTrue(tiles[1].left >= tiles[0].right)
                     if (bottomFirst) assertTrue(tiles[0].top >= tiles[4].bottom)
@@ -195,8 +206,23 @@ class ZfmHomeCategoryTileHostTest {
     }
 
     private fun withHost(block: (Activity) -> Unit) {
-        val controller = Robolectric.buildActivity(Activity::class.java).setup().visible().windowFocusChanged(true)
-        try { block(controller.get()) }
-        finally { controller.pause().stop().destroy() }
+        val applicationInfo = RuntimeEnvironment.getApplication().applicationInfo
+        val originalFlags = applicationInfo.flags
+        // The actual ZFM app opts in. This library's unit-test manifest does not.
+        applicationInfo.flags = originalFlags or ApplicationInfo.FLAG_SUPPORTS_RTL
+        try {
+            val controller = Robolectric.buildActivity(Activity::class.java)
+            try {
+                controller.setup().visible().windowFocusChanged(true)
+                val activity = controller.get()
+                assertTrue("Host matches ZFM's supportsRtl manifest",
+                    activity.applicationInfo.flags and ApplicationInfo.FLAG_SUPPORTS_RTL != 0)
+                println("HOME_HOST_RTL originalSupportsRtl=" +
+                    "${originalFlags and ApplicationInfo.FLAG_SUPPORTS_RTL != 0} " +
+                    "activeSupportsRtl=${activity.applicationInfo.flags and ApplicationInfo.FLAG_SUPPORTS_RTL != 0} " +
+                    "targetSdk=${activity.applicationInfo.targetSdkVersion}")
+                block(activity)
+            } finally { controller.pause().stop().destroy() }
+        } finally { applicationInfo.flags = originalFlags }
     }
 }
