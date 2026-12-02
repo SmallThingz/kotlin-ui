@@ -13,6 +13,11 @@ import smallthingz.ui.components.CachedPathIconDrawable
 import smallthingz.ui.components.NativePathIconMask
 import smallthingz.ui.components.NativeButtonPalette
 import smallthingz.ui.components.NativeChoiceStyle
+import smallthingz.ui.components.NativeChoiceColor
+import smallthingz.ui.components.NativeDefaultColorScheme
+import smallthingz.ui.components.NativeSegmentedChoice
+import smallthingz.ui.components.NativeSurface
+import smallthingz.ui.components.NativeSurfaceStyle
 import smallthingz.ui.components.NativeMaterialButtonStyle
 import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeTextRole
@@ -47,6 +52,36 @@ object GalleryHealControlsStyle {
         selectedFill = false, selectedOutlined = true, unselectedOutlined = false,
         normalTextRole = NativeTextRole.MUTED, selectedTextRole = NativeTextRole.CONTENT)
 
+    /** Paired choices use the common selector's filled selection, distinct from disabled ink. */
+    val preparationPairChoice = preparationChoice.copy(
+        radiusDp = GalleryDesign.settingsSelectorStyle.segmented.choiceStyle.radiusDp,
+        selectedFill = true, selectedOutlined = false,
+        normalTextRole = NativeTextRole.CONTENT, selectedTextRole = NativeTextRole.ON_ACCENT,
+        focusedSelectedOutline = NativeChoiceColor(NativeTextRole.ON_ACCENT),
+    )
+
+    fun preparationPairPalette(palette: ControlPalette): ControlPalette = palette.copy(selection = palette.accent)
+
+    /** Group retained native choices without replacing their focus, input guards or listeners. */
+    fun preparationGroup(context: Context, palette: ControlPalette, choices: NativeSegmentedChoice): NativeSurface {
+        require(choices.parent == null) { "Preparation choices already have a parent" }
+        val recipe = GalleryDesign.settingsSelectorStyle.segmented
+        val inset = (recipe.insetDp * context.resources.displayMetrics.density).roundToInt()
+        val grain = palette.surfacePreset?.foregroundGrain ?: 0f
+        return NativeSurface(context, NativeSurfaceStyle(
+            fillColor = palette.surface, cornerRadiusDp = recipe.surfaceRadiusDp,
+            outlineColor = palette.outline,
+            outlineWidthDp = palette.surfacePreset?.borderWidthDp ?: NativeDefaultColorScheme.THIN_OUTLINE_WIDTH_DP,
+            noise = grain > 0f,
+        )).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setNoiseIntensity(grain)
+            setPaddingRelative(inset, inset, inset, inset)
+            addView(choices, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
     /** Retain the native checked toggle and 48dp target with a centered common eye glyph. */
     val maskIconChoice = preparationChoice.copy(horizontalPaddingDp = 12f,
         verticalPaddingDp = 8f, iconSizeDp = 24f, iconGapDp = 0f, iconAbove = true)
@@ -74,6 +109,19 @@ object GalleryHealControlsStyle {
 
     fun spotPositionIcon(density: Float, tint: Int) =
         CachedPathIconDrawable({ spotPositionMask }, density, tint)
+
+    // A stroke with a minus distinguishes selection removal from document-history Undo.
+    private val undoSelectionMask by lazy {
+        NativePathIconMask(Path().apply {
+            moveTo(4f, 18f)
+            cubicTo(4f, 10f, 11f, 8f, 11f, 14f)
+            cubicTo(11f, 20f, 17f, 21f, 20f, 14f)
+            moveTo(15f, 5f); lineTo(21f, 5f)
+        }, strokeWidth = 2f)
+    }
+
+    fun undoSelectionIcon(density: Float, tint: Int) =
+        CachedPathIconDrawable({ undoSelectionMask }, density, tint)
 
     /** Selection commands share the native text-button disabled state without replacing the view. */
     fun paintSelectionAction(button: Button, palette: ControlPalette) {
