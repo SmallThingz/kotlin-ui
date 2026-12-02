@@ -38,12 +38,15 @@ and Kotlin 2.3.0. Reverb supplies its own plugin toolchain.
 
 ## Source and tests
 
-- `src/main/kotlin` holds shared UI. `src/main/adapters/kotlin` holds app
-  compositions and adapters compiled into the same library.
-- `src/test` holds unit and Robolectric tests. `src/androidTest` holds Android
-  instrumentation tests.
+- `src/main/kotlin` and `src/main/res` hold shared UI and resources.
+- `applications/<app>/` holds each app’s adapters, resources, and tests.
+  Gradle compiles their sources into the same library with the existing package names.
+  Reverb’s brand SVG and exporter live under `applications/reverb/src/main/brand/`
+  and `applications/reverb/scripts/`.
+- Both the shared tree and app trees use `src/test` for unit and Robolectric tests
+  and `src/androidTest` for Android instrumentation tests.
 - `scripts/` runs focused host checks with fixtures in `tests/host-fixtures/`
-  (`common`, `views`, `icons`). Other harnesses live in `tests/` and `tools/qa/`.
+  (`common`, `views`, `icons`, `keys`).
 
 ## Documentation
 

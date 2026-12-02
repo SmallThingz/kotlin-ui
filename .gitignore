@@ -7,3 +7,8 @@ local.properties
 *.iml
 *.keystore
 *.jks
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log
+/docs/qa/

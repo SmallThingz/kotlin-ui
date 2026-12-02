@@ -36,4 +36,4 @@ Invoke the currently bound source callback directly from the supplied action fun
 
 API31+ translation keeps distinct original/display caches. Original text remains authoritative for semantics, content capture and translation requests. Translation callbacks do not change permissions or enable any system service. Detached Views retain caches but retire pending observation work as documented by the implementation.
 
-This extraction preserves the existing source-derived behavior and limitations. It does not establish full TalkBack or runtime translation equivalence. Independent native/Paragraph rendering, geometry and host lifecycle fixtures remain necessary for consumers claiming a source-exact port. Source provenance and original hashes are recorded in `SOURCE-paragraph-views.json`.
+This extraction preserves the existing source-derived behavior and limitations. It does not establish full TalkBack or runtime translation equivalence. Independent native/Paragraph rendering, geometry and host lifecycle fixtures remain necessary for consumers claiming a source-exact port. See [sources and licenses](provenance.md).

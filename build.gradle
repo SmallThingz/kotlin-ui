@@ -21,6 +21,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17; freeCompilerArgs.add('-jvm-default=no-compatibility') } }
+def applicationRoots = file('applications').listFiles().findAll { it.isDirectory() }.sort { it.name }
 android {
     namespace = 'smallthingz.ui'
     compileSdk = 37
@@ -29,10 +30,24 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     sourceSets {
-        main.kotlin.srcDir 'src/main/adapters/kotlin'
+        ['main', 'test', 'androidTest'].each { name ->
+            def sources = getByName(name)
+            applicationRoots.each { app ->
+                ['kotlin', 'java', 'res'].each { kind ->
+                    def directory = new File(app, "src/${name}/${kind}")
+                    if (directory.isDirectory()) sources[kind].srcDir(directory)
+                }
+            }
+        }
     }
     buildFeatures { resValues = true }
-    testOptions { unitTests.includeAndroidResources = true }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            def renderDirectory = System.getProperty('nativePermissionDialog.renderDir')
+            if (renderDirectory != null) systemProperty 'nativePermissionDialog.renderDir', renderDirectory
+        }
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 dependencies {
@@ -127,7 +142,7 @@ tasks.register('verifyReverbBrandPlate', Exec) {
     group = 'verification'
     description = 'Verify the packaged Reverb mark plate against the shared foreground sources'
     workingDir projectDir
-    def exporter = file('scripts/generate_reverb_brand_plate.py')
+    def exporter = file('applications/reverb/scripts/generate_reverb_brand_plate.py')
     commandLine 'python3', '-B', exporter.absolutePath, '--check'
     inputs.file(exporter)
     inputs.files(fileTree('src/main/kotlin/smallthingz/ui') {
@@ -136,7 +151,7 @@ tasks.register('verifyReverbBrandPlate', Exec) {
             'components/NativeDefaultColorScheme.kt',
             'graphics/ProceduralNoise.kt'
     })
-    inputs.files(fileTree('src/main/res') {
+    inputs.files(fileTree('applications/reverb/src/main/res') {
         include 'values*/reverb_brand_surface.xml', 'drawable*/reverb_brand_*'
     })
 }

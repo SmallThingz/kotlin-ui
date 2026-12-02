@@ -214,7 +214,7 @@ interception-request route for hosts with custom pointer dispatch.
 `NativeThemeIconDrawable` and `CachedPathIconDrawable` share a software ALPHA_8
 mask renderer with exact Float fitting, per-drawable cache ownership and SrcIn
 tint. Each host owns its drawable; do not fit its bounds a second time.
-See the [theme icon source record](../SOURCE-theme.json).
+See [sources and licenses](provenance.md).
 
 ## Anchored menus
 
@@ -340,7 +340,7 @@ callers. This is a source/binary break; the concrete sheet supports Hidden and
 Expanded only. It does not promise partial expansion. Intrinsic sheet strings,
 translations and themes belong to the library, including the header's localized
 `close_sheet` description; caller titles and domain actions remain supplied by the app.
-See the [dialog source record](../SOURCE-dialogs.json) for provenance and test scope.
+See [sources and licenses](provenance.md).
 
 ## Phase input for concrete Views
 
@@ -407,7 +407,7 @@ to frames. `ViewFrameLoop` uses an attached View and the caller's window clock;
 Both inherit its pause and duration-scale behavior. `ViewSpringDriver` is the
 optional direct Choreographer driver; close it when its logical owner retires.
 Use one driver per animation and serialize sampler updates on its owner.
-See the [View animation source record](../SOURCE-view-animation.json).
+See [sources and licenses](provenance.md).
 
 Sampler and clock-owner tests run with the unit suite. The separate
 `scripts/test_view_animation_host.py` runner accepts compiler/test classpaths and
@@ -480,26 +480,10 @@ framework-profile equivalence is promised. Component consumers use
 ## Integration and provenance
 
 This Git repository was extracted from Reverb with its module-only history.
-[ORIGIN.json](../ORIGIN.json) records the source snapshot and split commit.
 Reverb pins a Git submodule commit and supplies a compact offline Git bundle plus
 bootstrap script; an offline checkout does not require network access.
 
-[Foundation](../SOURCE-foundation.json), [motion](../SOURCE-motion.json),
-[motion notes](../SOURCE-motion.md), [text](../SOURCE-text.json), and
-[resource provenance](resource-provenance/SOURCE.md) retain the original
-upstream attribution and historical qualification records. Their `native-ui/`
-target paths are relative to the original Reverb checkout. The package migration
-from `app.smallthingz.nativeui` to `smallthingz.ui` also moved the corresponding
-source directories from `app/smallthingz/nativeui/` to `smallthingz/ui/`; the
-historical manifests retain their original paths and hashes. Old temporary source
-paths are historical provenance, not current build inputs. Historical validation
-statements are not a claim that a new checkout has passed current tests.
-
-First-party code is licensed under Apache-2.0; see [LICENSE.txt](../LICENSE.txt).
-Upstream-derived files retain their existing Apache-2.0 notices and provenance.
-The relocated Reverb OneShot and ExportRange glyph paths retain their explicit
-GPL-3.0 notices; see [Reverb icon provenance](resource-provenance/reverb-icons/README.md). Their relocation
-does not relicense those paths.
+See [sources and licenses](provenance.md) for upstream versions and artwork attribution.
 Dependencies include AndroidX annotation, core, lifecycle, savedstate and emoji2.
 Coroutines, activity-ktx 1.13.0 and RecyclerView 1.4.0 are exposed by the
 window, runtime and retained-list APIs.
@@ -511,8 +495,8 @@ window, runtime and retained-list APIs.
   library. The direct `NativeThemeSelector` constructor requires an explicit
   custom presentation.
 - Use `NativeGroupLayout` for grouped settings, and opt each divider in through
-  its row's layout parameters. [Control source records](../SOURCE-controls.json)
+  its row's layout parameters. [sources and licenses](provenance.md)
 - Choose `NativeActionSheet` or `NativeFloatingDialog` when moving a dialog to
-  the current window components. [Dialog source records](../SOURCE-dialogs.json)
+  the current window components. [sources and licenses](provenance.md)
 - Bind typed choices or action callbacks when upgrading an anchored menu.
   See [Anchored menus](#anchored-menus) for window ownership and dismissal.
