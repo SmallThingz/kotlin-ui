@@ -1,7 +1,7 @@
 /*
  * Native adaptation of AndroidX Compose UI/Animation behavior.
  * Copyright 2020 The Android Open Source Project
- * Licensed under the Apache License, Version 2.0; see LICENSE.txt and SOURCE-dialogs.json.
+ * Licensed under the Apache License, Version 2.0; see LICENSE.txt and docs/provenance.md.
  */
 
 package smallthingz.ui.components

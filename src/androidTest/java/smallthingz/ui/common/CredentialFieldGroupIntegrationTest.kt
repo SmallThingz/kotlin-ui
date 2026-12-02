@@ -42,9 +42,9 @@ import smallthingz.ui.components.NativeInputGate
 import smallthingz.ui.components.NativeLabeledTextField
 import smallthingz.ui.components.NativeMenuAccessibilityTestActivity
 import smallthingz.ui.reverb.ReverbDesign
-import smallthingz.ui.reverb.ReverbGlyphView
-import smallthingz.ui.reverb.ReverbIcon
-import smallthingz.ui.reverb.ReverbStandardIconButtonView
+import smallthingz.ui.icons.MaterialRoundedIconDrawable
+import smallthingz.ui.icons.MaterialRoundedIcon
+import smallthingz.ui.components.NativeStandardIconButtonView
 import smallthingz.ui.text.view.ParagraphView
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -148,7 +148,7 @@ class CredentialFieldGroupIntegrationTest {
             instrumentation.runOnMainSync {
                 val descendants = descendants(group.view).toList()
                 val fields = descendants.filterIsInstance<NativeLabeledTextField>()
-                val copyButton = descendants.filterIsInstance<ReverbStandardIconButtonView>().single()
+                val copyButton = descendants.filterIsInstance<NativeStandardIconButtonView>().single()
                 assertTrue(copyButton.visual.performClick())
                 assertEquals(listOf(copy), actions)
                 val editor = fields.first().editor
@@ -262,6 +262,11 @@ class CredentialFieldGroupIntegrationTest {
             CredentialFieldAction.COPY to "Copier",
             CredentialFieldAction.REROLL to "Régénérer",
         )
+        val expectedIcons = mapOf(
+            CredentialFieldAction.REVEAL to MaterialRoundedIcon.Visibility,
+            CredentialFieldAction.COPY to MaterialRoundedIcon.ContentCopy,
+            CredentialFieldAction.REROLL to MaterialRoundedIcon.RestartAlt,
+        )
         val states = listOf(
             CredentialFieldState(Field.CONNECTOR, "synthetic-connector", enabled = false),
             CredentialFieldState(Field.CLIENT, "synthetic-client", enabled = false),
@@ -312,17 +317,13 @@ class CredentialFieldGroupIntegrationTest {
                         assertTrue(node.isEnabled)
                         assertTrue(node.isClickable)
                     } finally { node.recycle() }
-                    assertTrue(control is ReverbStandardIconButtonView)
-                    val icon = control as ReverbStandardIconButtonView
+                    assertTrue(control is NativeStandardIconButtonView)
+                    val icon = control as NativeStandardIconButtonView
                     assertTrue(icon.filterTouchesWhenObscured)
                     assertTrue(icon.visual.filterTouchesWhenObscured)
                     assertNull(icon.background)
                     assertNull(icon.visual.background)
-                    assertGlyph(icon, when (target.action) {
-                        CredentialFieldAction.REVEAL -> ReverbIcon.Eye
-                        CredentialFieldAction.COPY -> ReverbIcon.Copy
-                        CredentialFieldAction.REROLL -> ReverbIcon.Reset
-                    })
+                    assertGlyph(icon, expectedIcons.getValue(target.action))
                     click.performClick()
                 }
                 assertEquals(targets, calls)
@@ -342,6 +343,9 @@ class CredentialFieldGroupIntegrationTest {
                     val control = controls.getValue(target)
                     val click = clickTarget(control)
                     assertTrue(control.isShown)
+                    val icon = control as NativeStandardIconButtonView
+                    assertGlyph(icon, expectedIcons.getValue(target.action))
+                    assertEquals(labels.getValue(target.action), icon.visual.glyph.contentDescription)
                     assertEquals(target !in disabled, click.isEnabled)
                     assertEquals(target !in disabled, click.isFocusable)
                     click.performClick()
@@ -369,7 +373,7 @@ class CredentialFieldGroupIntegrationTest {
                 assertEquals(View.GONE, fields.first().trailingHost.visibility)
                 val retainedCopy = controls.getValue(clientCopy)
                 assertSame(retainedCopy, descendants(fields.last().trailingHost)
-                    .filterIsInstance<ReverbStandardIconButtonView>().first { it.visibility == View.VISIBLE })
+                    .filterIsInstance<NativeStandardIconButtonView>().first { it.visibility == View.VISIBLE })
                 assertTrue(clickTarget(retainedCopy).isEnabled)
                 clickTarget(retainedCopy).performClick()
                 assertEquals(listOf(clientCopy), calls)
@@ -460,14 +464,14 @@ class CredentialFieldGroupIntegrationTest {
                         for ((first, second) in inVisualOrder.zipWithNext()) assertEquals(first.right, second.left)
                         assertEquals(row.width, inVisualOrder.last().right)
                         assertEquals(if (direction == View.LAYOUT_DIRECTION_RTL) controls.reversed() else controls, inVisualOrder)
-                        for (icon in controls.filterIsInstance<ReverbStandardIconButtonView>()) {
+                        for (icon in controls.filterIsInstance<NativeStandardIconButtonView>()) {
                             assertEquals(px(48), icon.width)
                             assertEquals(px(48), icon.height)
                             assertEquals(px(40), icon.visual.width)
                             assertEquals(px(24), icon.visual.glyph.width)
                             assertTrue(icon.left >= 0 && icon.right <= row.width)
                         }
-                        val reveal = controls.first() as ReverbStandardIconButtonView
+                        val reveal = controls.first() as NativeStandardIconButtonView
                         assertEquals(px(48), reveal.height)
                         assertEquals(px(40), reveal.visual.height)
                         assertTrue(reveal.width >= px(48))
@@ -482,12 +486,12 @@ class CredentialFieldGroupIntegrationTest {
                 group.view.layout(0, 0, group.view.measuredWidth, group.view.measuredHeight)
                 assertTrue(row.width <= field.width)
                 assertTrue(field.trailingHost.top >= editor.bottom)
-                for (icon in controls.filterIsInstance<ReverbStandardIconButtonView>()) assertEquals(px(48), icon.width)
+                for (icon in controls.filterIsInstance<NativeStandardIconButtonView>()) assertEquals(px(48), icon.width)
                 group.bind(listOf(CredentialFieldState(Field.CONNECTOR, state.value, revealed = true)),
                     admitted.map { CredentialActionState(it.target, if (it.target.action == CredentialFieldAction.REVEAL) "Hide" else it.label) })
                 assertNull(editor.transformationMethod)
-                assertEquals("Hide", (controls.first() as ReverbStandardIconButtonView).visual.glyph.contentDescription)
-                assertGlyph(controls.first() as ReverbStandardIconButtonView, ReverbIcon.EyeOff)
+                assertEquals("Hide", (controls.first() as NativeStandardIconButtonView).visual.glyph.contentDescription)
+                assertGlyph(controls.first() as NativeStandardIconButtonView, MaterialRoundedIcon.VisibilityOff)
                 assertTrue(editor.hasFocus())
                 assertEquals(2, editor.selectionStart)
                 assertEquals(7, editor.selectionEnd)
@@ -537,7 +541,7 @@ class CredentialFieldGroupIntegrationTest {
                 installed.bind(listOf(state), admitted)
                 field = descendants(installed.view).filterIsInstance<NativeLabeledTextField>().single()
                 row = field.trailingHost.getChildAt(0) as LinearLayout
-                button = (row.getChildAt(0) as ReverbStandardIconButtonView).visual
+                button = (row.getChildAt(0) as NativeStandardIconButtonView).visual
                 field.editor.showSoftInputOnFocus = false
                 // Record routing without opening an IME or letting a misrouted tap edit the fixture.
                 field.editor.setOnTouchListener { _, event -> editorEvents += event.actionMasked; true }
@@ -588,12 +592,12 @@ class CredentialFieldGroupIntegrationTest {
                         assertTrue(field.editor.hasFocus())
                         assertEquals(2, field.editor.selectionStart)
                         assertEquals(7, field.editor.selectionEnd)
-                        val target = button.parent as ReverbStandardIconButtonView
+                        val target = button.parent as NativeStandardIconButtonView
                         assertEquals(px(48), target.height)
                         assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, target.importantForAccessibility)
                         assertRevealAccessibilityChild(target, button)
                         assertEquals("Show", button.createAccessibilityNodeInfo()?.contentDescription?.toString())
-                        val icons = descendants(row).filterIsInstance<ReverbStandardIconButtonView>().drop(1).toList()
+                        val icons = descendants(row).filterIsInstance<NativeStandardIconButtonView>().drop(1).toList()
                         for ((icon, expected) in icons.zip(listOf(copy, reroll))) {
                             calls.clear(); editorEvents.clear()
                             val bounds = boundsIn(host, icon.visual)
@@ -611,7 +615,7 @@ class CredentialFieldGroupIntegrationTest {
             }
             awaitDraw(host)
             main {
-                val bounds = boundsIn(host, button.parent as ReverbStandardIconButtonView)
+                val bounds = boundsIn(host, button.parent as NativeStandardIconButtonView)
                 calls.clear(); editorEvents.clear()
                 assertTrue(rootTap(host, bounds.exactCenterX(), bounds.top + .5f))
                 assertTrue("Disabled Reveal consumes its target without invoking an action", calls.isEmpty())
@@ -619,12 +623,12 @@ class CredentialFieldGroupIntegrationTest {
                 requireNotNull(group).bind(listOf(state), admitted)
             }
             awaitDraw(host)
-            lateinit var target: ReverbStandardIconButtonView
+            lateinit var target: NativeStandardIconButtonView
             var downTime = 0L
             var pendingX = 0f
             var pendingY = 0f
             main {
-                target = button.parent as ReverbStandardIconButtonView
+                target = button.parent as NativeStandardIconButtonView
                 val bounds = boundsIn(host, target)
                 pendingX = bounds.exactCenterX(); pendingY = bounds.top + .5f
                 downTime = SystemClock.uptimeMillis()
@@ -664,7 +668,7 @@ class CredentialFieldGroupIntegrationTest {
                 assertFalse(field.editor.isEnabled)
                 assertNull(field.editor.transformationMethod)
                 assertEquals("Hide", target.visual.glyph.contentDescription)
-                assertGlyph(target, ReverbIcon.EyeOff)
+                assertGlyph(target, MaterialRoundedIcon.VisibilityOff)
                 calls.clear(); editorEvents.clear()
                 val bounds = boundsIn(host, target)
                 assertTrue(rootTap(host, bounds.exactCenterX(), bounds.top + .5f))
@@ -907,7 +911,7 @@ class CredentialFieldGroupIntegrationTest {
                 assertEquals(listOf(failures[1]), failure?.suppressed?.toList())
                 assertTrue(fields.all { it.editor.text.isNullOrEmpty() && !it.editor.isEnabled })
                 assertEquals(View.GONE, group.view.visibility)
-                assertTrue(descendants(group.view).filterIsInstance<ReverbStandardIconButtonView>()
+                assertTrue(descendants(group.view).filterIsInstance<NativeStandardIconButtonView>()
                     .all { it.visibility == View.GONE })
                 group.bind(listOf(CredentialFieldState(Field.CONNECTOR, "retired bind"),
                     CredentialFieldState(Field.CLIENT, "retired bind")))
@@ -981,7 +985,7 @@ class CredentialFieldGroupIntegrationTest {
             instrumentation.waitForIdleSync()
             instrumentation.runOnMainSync {
                 val editor = descendants(group.view).filterIsInstance<NativeLabeledTextField>().single().editor
-                val action = descendants(group.view).filterIsInstance<ReverbStandardIconButtonView>().single()
+                val action = descendants(group.view).filterIsInstance<NativeStandardIconButtonView>().single()
                 assertTrue(editor.requestFocus())
                 editor.setSelection(2, 6)
                 val text = editor.text
@@ -991,7 +995,7 @@ class CredentialFieldGroupIntegrationTest {
                     group.bind(listOf(CredentialFieldState(Field.CONNECTOR, "synthetic-value", revealed = revealed)),
                         listOf(CredentialActionState(reveal, "Masquer")))
                     group.bindTheme(ReverbDesign.theme(activity, revealed).controls)
-                    assertGlyph(action, if (revealed) ReverbIcon.EyeOff else ReverbIcon.Eye)
+                    assertGlyph(action, if (revealed) MaterialRoundedIcon.VisibilityOff else MaterialRoundedIcon.Visibility)
                     assertEquals("Masquer", action.visual.glyph.contentDescription)
                     val node = checkNotNull(action.visual.createAccessibilityNodeInfo())
                     try { assertEquals("Masquer", node.contentDescription?.toString()) } finally { node.recycle() }
@@ -1097,7 +1101,7 @@ class CredentialFieldGroupIntegrationTest {
                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "rejected")
                     }))
                     assertTrue(descendants(fields.last()).filterIsInstance<ParagraphView>().any { it.getText() == "Lecture seule" })
-                    val action = descendants(fields.last()).filterIsInstance<ReverbStandardIconButtonView>().single()
+                    val action = descendants(fields.last()).filterIsInstance<NativeStandardIconButtonView>().single()
                     action.visual.performClick()
                 }
                 assertEquals(listOf(copy, copy), calls)
@@ -1111,11 +1115,11 @@ class CredentialFieldGroupIntegrationTest {
     }
 
     private fun clickTarget(view: View): View = when (view) {
-        is ReverbStandardIconButtonView -> view.visual
+        is NativeStandardIconButtonView -> view.visual
         else -> view
     }
 
-    private fun assertRevealAccessibilityChild(target: ReverbStandardIconButtonView, button: View) {
+    private fun assertRevealAccessibilityChild(target: NativeStandardIconButtonView, button: View) {
         assertTrue(button.filterTouchesWhenObscured)
         if (Build.VERSION.SDK_INT >= 34) {
             // Android infers sensitive accessibility data from obscured-touch protection. A direct
@@ -1208,10 +1212,12 @@ class CredentialFieldGroupIntegrationTest {
     }
 
     /** Compare glyph coverage, independent of the current palette transition. */
-    private fun assertGlyph(button: ReverbStandardIconButtonView, icon: ReverbIcon) {
+    private fun assertGlyph(button: NativeStandardIconButtonView, icon: MaterialRoundedIcon) {
         val actual = button.visual.glyph
         assertTrue(actual.width > 0 && actual.height > 0)
-        val expected = ReverbGlyphView(button.context, icon, Color.BLACK)
+        val expected = View(button.context).apply {
+            background = MaterialRoundedIconDrawable(icon, resources.displayMetrics.density, Color.BLACK)
+        }
         expected.measure(View.MeasureSpec.makeMeasureSpec(actual.width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(actual.height, View.MeasureSpec.EXACTLY))
         expected.layout(0, 0, actual.width, actual.height)

@@ -9,8 +9,6 @@ import org.junit.Test
 import smallthingz.ui.components.NativeBottomActionDock
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativePageTransition
-import smallthingz.ui.reverb.ReverbTransferProgress
-import smallthingz.ui.reverb.ReverbTransferSettings
 import smallthingz.ui.unit.Density
 import java.lang.reflect.Modifier
 
@@ -30,20 +28,6 @@ class NativeUiLegacyAbiTest {
         assertEquals(Void.TYPE, panels.getMethod("commitPreview", policy).returnType)
         val bridge = panels.getMethod(
             "commitPreview\$default", panels, policy, int, Any::class.java,
-        )
-        assertEquals(Void.TYPE, bridge.returnType)
-        assertTrue(bridge.isSynthetic)
-        assertTrue(Modifier.isStatic(bridge.modifiers))
-    }
-
-    @Test fun transferBinderRetainsLegacyAndTypedJvmDescriptors() {
-        val settings = ReverbTransferSettings::class.java
-        val values = List::class.java
-        val progress = ReverbTransferProgress::class.java
-        assertEquals(Void.TYPE, settings.getMethod("bind", values, String::class.java).returnType)
-        assertEquals(Void.TYPE, settings.getMethod("bind", values, progress).returnType)
-        val bridge = settings.getMethod(
-            "bind\$default", settings, values, progress, Int::class.javaPrimitiveType!!, Any::class.java,
         )
         assertEquals(Void.TYPE, bridge.returnType)
         assertTrue(bridge.isSynthetic)

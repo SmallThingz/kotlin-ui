@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Source-derived sampling seam; see SOURCE-view-animation.json.
+// Source-derived sampling seam; see docs/provenance.md.
 package smallthingz.ui.animation
 
 import smallthingz.ui.animation.core.AnimationPlayTime

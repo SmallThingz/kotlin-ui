@@ -148,7 +148,7 @@ class NativeModalContrastIntegrationTest {
 
             // Drive the real paint owners synchronously. Detached palette binds settle immediately.
             val fillField = NativeMenuSurface::class.java.getDeclaredField("fillMotion").apply { isAccessible = true }
-            val tintField = ReverbGlyphView::class.java.getDeclaredField("colorTransition").apply { isAccessible = true }
+            val tintField = smallthingz.ui.icons.NativeGlyphView::class.java.getDeclaredField("colorTransition").apply { isAccessible = true }
             val fillMotion = fillField.get(menu) as ViewColorTransition
             val tintMotions = retainedGlyphs.map { tintField.get(it) as ViewColorTransition }
             for ((from, to, tenth) in listOf(Triple(light, dark, 4), Triple(dark, light, 3))) {

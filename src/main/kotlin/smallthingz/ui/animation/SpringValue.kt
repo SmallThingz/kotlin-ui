@@ -1,6 +1,6 @@
 /*
  * Source-derived bridge for the pinned AndroidX Compose 1.11.2 math.
- * See SOURCE-view-animation.json for the original source and retained motion provenance.
+ * See docs/provenance.md for the original source and retained motion provenance.
  */
 package smallthingz.ui.animation
 

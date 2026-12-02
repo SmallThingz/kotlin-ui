@@ -27,10 +27,23 @@ import smallthingz.ui.text.font.FontWeight
 import smallthingz.ui.text.view.ParagraphView
 import kotlin.math.roundToInt
 import smallthingz.ui.components.acceptsNativeInput
-import smallthingz.ui.reverb.ReverbEnvironment
-import smallthingz.ui.reverb.ReverbIcon
-import smallthingz.ui.reverb.ReverbStandardIconButtonView
+import smallthingz.ui.components.NativeStandardIconButtonView
+import smallthingz.ui.icons.MaterialRoundedIcon
+import smallthingz.ui.icons.MaterialRoundedIconDrawable
+import smallthingz.ui.icons.NativeGlyphView
 import smallthingz.ui.util.closePreservingPrimaryFailure
+
+private class CredentialActionButton(
+    context: Context,
+    theme: ControlTheme,
+    inputRoot: () -> View?,
+    private val iconView: NativeGlyphView<MaterialRoundedIcon> = NativeGlyphView(context,
+        MaterialRoundedIcon.Visibility, theme.colors.onSurface, ::MaterialRoundedIconDrawable),
+) : NativeStandardIconButtonView(context, theme.density.density, theme.colors.onSurface, iconView,
+    { window, node -> iconView.bindDescriptionAccessibility(window, { node(iconView) }, { !node(iconView).hidden }) },
+    inputRoot) {
+    fun bindIcon(icon: MaterialRoundedIcon, tint: Int) = iconView.bindGlyph(icon, tint)
+}
 
 enum class CredentialKeyboard { TEXT, URI, PASSWORD }
 
@@ -94,7 +107,6 @@ class CredentialFieldGroup<ID : Enum<ID>>(
     private var actionStates = emptyMap<CredentialActionTarget<ID>, CredentialActionState<ID>>()
     // Retain only reveal flags; never duplicate authoritative credential values.
     private var revealedFields = emptySet<ID>()
-    private var iconEnvironment = ReverbEnvironment(theme.density, theme.fontResolver, theme.colors)
 
     init {
         val ids = fields.map { it.id }.toSet()
@@ -193,7 +205,7 @@ class CredentialFieldGroup<ID : Enum<ID>>(
         for (group in joined) addView(group.view, LinearLayout.LayoutParams(-1, -2))
     }
     private val buttons = actions.sortedWith(compareBy({ it.field.ordinal }, { it.action.ordinal })).associateWith { target ->
-        ReverbStandardIconButtonView(context, iconEnvironment, { view }).apply {
+        CredentialActionButton(context, theme, { view }).apply {
             visual.filterTouchesWhenObscured = true
             visual.mergedRowAccessibility.enableStandaloneAccessibility({ !closed }) {
                 visual.glyph.contentDescription
@@ -204,7 +216,7 @@ class CredentialFieldGroup<ID : Enum<ID>>(
     }
     private val trailingRows = buttons.entries.groupBy { it.key.field }.mapValues { (_, entries) ->
         object : LinearLayout(context) {
-            private var touchTarget: ReverbStandardIconButtonView? = null
+            private var touchTarget: CredentialActionButton? = null
             private var touchRetired = false
 
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -342,7 +354,6 @@ class CredentialFieldGroup<ID : Enum<ID>>(
     fun bindTheme(theme: ControlTheme) {
         if (closed || this.theme === theme) return
         this.theme = theme
-        iconEnvironment = ReverbEnvironment(theme.density, theme.fontResolver, theme.colors)
         for (group in joined) group.bindPalette(theme.colors)
         bindGroupGeometry()
         for ((action, button) in buttons) {
@@ -398,17 +409,18 @@ class CredentialFieldGroup<ID : Enum<ID>>(
     private fun canDispatchEdit(editor: View) =
         !closed && !binding && editor.isEnabled && editor.isAttachedToWindow && editor.isShown
 
-    private fun bindAction(target: CredentialActionTarget<ID>, button: ReverbStandardIconButtonView,
+    private fun bindAction(target: CredentialActionTarget<ID>, button: CredentialActionButton,
         state: CredentialActionState<ID>?) {
         val enabled = !closed && state?.enabled == true
         button.visibility = if (state == null) View.GONE else View.VISIBLE
         if (!enabled) button.cancelInput()
         val icon = when (target.action) {
-            CredentialFieldAction.REVEAL -> if (target.field in revealedFields) ReverbIcon.EyeOff else ReverbIcon.Eye
-            CredentialFieldAction.COPY -> ReverbIcon.Copy
-            CredentialFieldAction.REROLL -> ReverbIcon.Reset
+            CredentialFieldAction.REVEAL -> if (target.field in revealedFields) MaterialRoundedIcon.VisibilityOff else MaterialRoundedIcon.Visibility
+            CredentialFieldAction.COPY -> MaterialRoundedIcon.ContentCopy
+            CredentialFieldAction.REROLL -> MaterialRoundedIcon.RestartAlt
         }
-        button.bind(iconEnvironment, icon, state?.label.orEmpty(), enabled, theme.colors.muted, theme.colors.ink) {
+        button.bindIcon(icon, theme.colors.muted)
+        button.bindAction(theme.density.density, state?.label.orEmpty(), enabled, theme.colors.ink) {
             dispatchAction(target)
         }
     }
