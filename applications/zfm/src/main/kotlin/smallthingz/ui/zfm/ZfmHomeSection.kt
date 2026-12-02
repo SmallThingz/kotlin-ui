@@ -3,7 +3,6 @@ package smallthingz.ui.zfm
 import android.content.Context
 import android.view.View
 import android.widget.LinearLayout
-import smallthingz.ui.components.NativeButtonColorRole
 import smallthingz.ui.components.NativeDividerLayout
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.components.NativeScreenSpacing
@@ -69,7 +68,6 @@ class ZfmHomeSection(
                     surface = recipe.surface.copy(
                         minimumHeightDp = maxOf(recipe.surface.minimumHeightDp, recipe.minimumTouchTargetDp),
                         alignContentStart = true),
-                    enabledPaint = recipe.enabledPaint.copy(content = NativeButtonColorRole.MUTED),
                 ), onClick = onClick)
             }
     }
