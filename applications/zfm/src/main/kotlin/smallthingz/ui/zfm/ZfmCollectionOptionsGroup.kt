@@ -1,0 +1,90 @@
+package smallthingz.ui.zfm
+
+import android.content.Context
+import android.graphics.drawable.Drawable
+import android.view.View
+import android.widget.FrameLayout
+import smallthingz.ui.components.NativeGroupLayout
+import smallthingz.ui.components.NativeMaterialButtonView
+import smallthingz.ui.components.NativeSettingsRowStyle
+import smallthingz.ui.text.NativeTypographyRole
+import kotlin.math.roundToInt
+
+/** Presentation only: the collection owner admits commands and restores focus. */
+class ZfmCollectionOptionsGroup(
+    context: Context,
+    theme: ZfmTheme,
+    rows: List<NativeMaterialButtonView>,
+    beforeFocusSearch: () -> Unit = {},
+) : FrameLayout(context) {
+    private var retainedRows = rows.toList()
+    private var prepareFocus: (() -> Unit)? = beforeFocusSearch
+    private val surface = theme.groupSurfaces.settingsChoices.create(context)
+    private var released = false
+
+    init {
+        require(retainedRows.toSet().size == retainedRows.size) { "Options rows must be distinct" }
+        require(retainedRows.all { it.parent == null }) { "Options rows must be unparented" }
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        isFocusable = false
+        descendantFocusability = FOCUS_AFTER_DESCENDANTS
+        addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        retainedRows.forEachIndexed { index, row ->
+            surface.addRow(row, NativeGroupLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+            ).apply { dividerTop = index > 0 })
+        }
+        // Publish the first palette synchronously, without an unpainted group frame.
+        theme.groupSurfaces.settingsChoices.bindImmediately(surface, theme.colors)
+        retainedRows.forEach { theme.bindButton(it) }
+    }
+
+    override fun focusSearch(focused: View?, direction: Int): View? {
+        prepareFocus?.invoke()
+        return super.focusSearch(focused, direction)
+    }
+
+    fun bindTheme(theme: ZfmTheme) {
+        if (released) return
+        theme.groupSurfaces.settingsChoices.bind(surface, theme.colors)
+        retainedRows.forEach { theme.bindButton(it) }
+    }
+
+    /** Detach, never close, caller-owned actions before retiring their old sheet. */
+    fun releaseRows(): List<NativeMaterialButtonView> {
+        if (released) return emptyList()
+        released = true
+        prepareFocus = null
+        val rows = retainedRows
+        retainedRows = emptyList()
+        rows.forEach(surface::removeRow)
+        return rows
+    }
+
+    companion object {
+        /** One caller-provided glyph; shared settings metrics and button input/focus paint. */
+        fun action(
+            context: Context,
+            theme: ZfmTheme,
+            label: String,
+            glyph: Drawable,
+            onClick: () -> Unit,
+        ): NativeMaterialButtonView {
+            val row = NativeSettingsRowStyle()
+            val base = theme.buttons.neutralText
+            val recipe = base.copy(
+                surface = base.surface.copy(
+                    horizontalPaddingDp = row.horizontalPaddingDp.roundToInt(),
+                    verticalPaddingDp = row.verticalPaddingDp.roundToInt(),
+                    minimumHeightDp = maxOf(row.minHeightDp.roundToInt(), base.minimumTouchTargetDp),
+                    iconSizeDp = row.iconSizeDp.roundToInt(),
+                    iconGapDp = row.gapDp.roundToInt(),
+                    alignContentStart = true,
+                ),
+                labelStyle = theme.typography[NativeTypographyRole.BODY_LARGE],
+            )
+            return theme.button(context, label, recipe = recipe, foreground = theme.ink,
+                onClick = onClick).apply { setLeadingIcon(glyph) }
+        }
+    }
+}
