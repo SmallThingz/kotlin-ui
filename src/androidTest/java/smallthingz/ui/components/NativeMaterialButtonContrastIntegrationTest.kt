@@ -1,0 +1,236 @@
+package smallthingz.ui.components
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.view.View
+import android.widget.FrameLayout
+import androidx.core.graphics.ColorUtils
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import smallthingz.ui.animation.ColorTransition
+import smallthingz.ui.animation.view.ViewColorTransition
+import smallthingz.ui.text.font.createFontFamilyResolver
+import smallthingz.ui.unit.Density
+
+/** Mounted real button and raster paint; deterministic clock samples, not PixelCopy or timing claims. */
+@RunWith(AndroidJUnit4::class)
+class NativeMaterialButtonContrastIntegrationTest {
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val disabledFill = 0xff222222.toInt()
+    private val disabledInk = 0x61c4c7c7
+    private val saveFill = 0xff9ccfd7.toInt()
+    private val saveInk = 0xff0d474e.toInt()
+    private val stopFill = 0xff0f0f0f.toInt()
+    private val stopInk = saveFill
+
+    @Test fun enabledAlphaTransitionPaintsReadableLabelAndIconFromFirstFrameThroughRetarget() = withButton { f ->
+        val label = f.button.label
+        val input = f.button.nativeClickEndpoint
+        val background = f.button.background
+        for ((fill, ink) in listOf(saveFill to saveInk, stopFill to stopInk)) {
+            f.seed(false, disabledFill, disabledInk)
+            f.bind(true, fill, ink)
+            assertTrue(f.button.isEnabled)
+            assertFalse("First enabled paint precedes interpolation", f.motion.isInterpolating)
+            assertEquals(disabledInk, f.state.color(1))
+            assertTrue("Positive control: uncorrected enabled alpha is unreadable",
+                ColorUtils.calculateContrast(f.state.color(1), f.state.color(0)) < 4.5)
+            f.assertReadable()
+            for (ms in listOf(8, 24, 48, 80, 120, 160)) {
+                f.frame(ms)
+                f.assertReadable()
+            }
+            assertEquals("Keep target fill", fill, f.button.sampledContainerColor)
+            assertEquals("Keep target ink", ink, f.publishedInk())
+            assertFalse(f.motion.isInterpolating)
+        }
+
+        f.seed(false, disabledFill, disabledInk)
+        f.bind(true, saveFill, saveInk)
+        f.frame(32)
+        val retainedRaw = f.state.color(1)
+        assertTrue(Color.alpha(retainedRaw) < 255)
+        f.bind(true, stopFill, stopInk)
+        assertFalse("Retarget also has an elapsed-zero paint", f.motion.isInterpolating)
+        assertEquals("Retarget retains raw motion, not corrected output", retainedRaw, f.state.color(1))
+        f.assertReadable()
+        for (ms in listOf(8, 40, 80, 160)) {
+            f.frame(ms)
+            f.assertReadable()
+        }
+        assertEquals(stopInk, f.publishedInk())
+        assertSame(label, f.button.label)
+        assertSame(input, f.button.nativeClickEndpoint)
+        assertSame(background, f.button.background)
+        assertEquals(Rect(0, 0, 200, 56), Rect(f.button.left, f.button.top, f.button.right, f.button.bottom))
+        assertEquals("Color publication never activates the action", 0, f.clicks)
+    }
+
+    @Test fun disabledAndIntentionalTranslucencyKeepTheirPaintAndOpaqueEndpointsStayExact() = withButton { f ->
+        fun unchanged(enabled: Boolean, initialFill: Int, initialInk: Int, targetFill: Int, targetInk: Int) {
+            f.seed(enabled, initialFill, initialInk)
+            f.bind(enabled, targetFill, targetInk)
+            for (ms in listOf(0, 8, 40, 80, 160)) {
+                f.frame(ms)
+                assertEquals("Unchanged raw fill at $ms", f.state.color(0), f.button.sampledContainerColor)
+                assertEquals("Do not correct intentional/disabled paint at $ms", f.state.color(1), f.publishedInk())
+            }
+            assertEquals(targetFill, f.button.sampledContainerColor)
+            assertEquals(targetInk, f.publishedInk())
+        }
+        unchanged(false, disabledFill, disabledInk, stopFill, 0x61556677)
+        unchanged(true, disabledFill, disabledInk, saveFill, 0x809ccfd7.toInt())
+        unchanged(true, 0x80222222.toInt(), disabledInk, 0x809ccfd7.toInt(), saveInk)
+
+        // Preserve the existing opaque-to-opaque intermediate contrast protection.
+        f.seed(true, Color.BLACK, Color.WHITE)
+        f.bind(true, Color.WHITE, Color.BLACK)
+        var correctedIntermediate = false
+        for (ms in listOf(0, 8, 24, 40, 64, 80, 120, 160)) {
+            f.frame(ms)
+            if (f.motion.isInterpolating && ColorUtils.calculateContrast(f.state.color(1), f.state.color(0)) < 4.5)
+                correctedIntermediate = true
+            f.assertReadable()
+        }
+        assertTrue("Exercise legacy low-contrast opaque interpolation", correctedIntermediate)
+        assertEquals(Color.WHITE, f.button.sampledContainerColor)
+        assertEquals(Color.BLACK, f.publishedInk())
+
+        // This is transition protection, not a rewrite of intentionally chosen endpoint colors.
+        val lowContrastEndpoint = 0xff888888.toInt()
+        f.bind(true, Color.WHITE, lowContrastEndpoint)
+        f.frame(160)
+        assertEquals(lowContrastEndpoint, f.publishedInk())
+        assertEquals(0, f.clicks)
+    }
+
+    private class Fixture(val button: NativeMaterialButtonView, val icon: ColorDrawable) {
+        var clicks = 0
+        private val motionField = NativeMaterialButtonView::class.java.getDeclaredField("colorMotion").apply { isAccessible = true }
+        private val publish = NativeMaterialButtonView::class.java.getDeclaredMethod("publishColors").apply { isAccessible = true }
+        private val inkField = NativeMaterialButtonView::class.java.getDeclaredField("displayedInk").apply { isAccessible = true }
+        val motion: ViewColorTransition
+        val state: ColorTransition
+        private var origin = 0L
+
+        init {
+            (motionField.get(button) as? ViewColorTransition)?.close()
+            // Only the test clock/scale is controlled; the real button bind and paint remain intact.
+            motion = ViewColorTransition(button, intArrayOf(Color.BLACK, Color.WHITE),
+                { publish.invoke(button) }, { 1f })
+            motionField.set(button, motion)
+            state = ViewColorTransition::class.java.getDeclaredField("state").run {
+                isAccessible = true
+                get(motion) as ColorTransition
+            }
+        }
+
+        fun seed(enabled: Boolean, fill: Int, ink: Int) {
+            button.bind("Save", enabled, fill, ink, onClick = { clicks++ })
+            motion.snap(fill, ink)
+        }
+
+        fun bind(enabled: Boolean, fill: Int, ink: Int) {
+            button.bind("Save", enabled, fill, ink, onClick = { clicks++ })
+            origin = ColorTransition::class.java.getDeclaredField("lastFrame").run {
+                isAccessible = true
+                checkNotNull(get(state) as Long?)
+            }
+        }
+
+        fun frame(ms: Int) {
+            // Stay in this one Main turn: no queued frame can race these deterministic samples.
+            state.frame(origin + ms * 1_000_000L, 1f)
+            publish.invoke(button)
+        }
+
+        fun publishedInk(): Int = inkField.getInt(button)
+
+        fun assertReadable() {
+            val fill = button.sampledContainerColor
+            val ink = publishedInk()
+            assertEquals("Contrast must not change the raw fill", state.color(0), fill)
+            assertEquals(255, Color.alpha(fill))
+            assertTrue("Current published composite ink must contrast with current fill",
+                ColorUtils.calculateContrast(ink, fill) >= 4.5)
+            layout(button)
+            val bitmap = Bitmap.createBitmap(button.width, button.height, Bitmap.Config.ARGB_8888)
+            try {
+                button.draw(Canvas(bitmap))
+                val content = button.getChildAt(0)
+                val x = content.left + icon.bounds.centerX()
+                val y = content.top + icon.bounds.centerY()
+                val iconPixel = bitmap.getPixel(x, y)
+                if (Color.alpha(ink) == 255)
+                    assertEquals("Opaque corrected icon paint", ink, iconPixel)
+                assertEquals("Real button backing", fill, bitmap.getPixel(button.width / 2, 4))
+                val label = button.label
+                val textPixels = IntArray(label.width * label.height)
+                bitmap.getPixels(textPixels, 0, label.width, content.left + label.left,
+                    content.top + label.top, label.width, label.height)
+                assertTrue("Actual text and icon use the same composited ink", textPixels.any { it == iconPixel })
+                assertTrue("Actual composited icon contrast", ColorUtils.calculateContrast(iconPixel, fill) >= 4.5)
+            } finally { bitmap.recycle() }
+        }
+    }
+
+    private fun withButton(block: (Fixture) -> Unit) {
+        val activity = instrumentation.startActivitySync(Intent(instrumentation.context,
+            NativeMenuAccessibilityTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        var button: NativeMaterialButtonView? = null
+        var root: FrameLayout? = null
+        try {
+            main {
+                val view = NativeMaterialButtonView(activity, false, NativeUiAppearance.Default.buttons.filled.labelStyle,
+                    Density(1f, 2f), createFontFamilyResolver(activity),
+                    NativeMaterialButtonStyle(horizontalPaddingDp = 12, verticalPaddingDp = 0,
+                        minimumWidthDp = 48, minimumHeightDp = 48, iconSizeDp = 24)) {}
+                button = view
+                view.bind("Save", false, disabledFill, disabledInk)
+                root = FrameLayout(activity).also {
+                    it.isFocusableInTouchMode = true
+                    it.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    it.addView(view, FrameLayout.LayoutParams(200, 56))
+                    activity.setContentView(it)
+                    it.requestFocus()
+                }
+            }
+            instrumentation.waitForIdleSync()
+            main {
+                val view = checkNotNull(button)
+                assertTrue("Use a genuinely mounted view", view.isAttachedToWindow && view.isShown)
+                assertFalse("The fixture root owns focus; no platform focus layer in this color-only oracle", view.hasFocus())
+                val icon = ColorDrawable(Color.WHITE)
+                view.setLeadingIcon(icon)
+                layout(view)
+                block(Fixture(view, icon))
+            }
+        } finally {
+            main {
+                try { button?.close() }
+                finally { root?.removeAllViews(); activity.finish() }
+            }
+        }
+    }
+
+    private fun main(action: () -> Unit) {
+        var failure: Throwable? = null
+        instrumentation.runOnMainSync { try { action() } catch (problem: Throwable) { failure = problem } }
+        failure?.let { throw it }
+    }
+
+    companion object {
+        private fun layout(view: View) {
+            view.measure(View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(56, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+        }
+    }
+}
