@@ -251,6 +251,8 @@ class NativeMaterialButtonContrastIntegrationTest {
         val launchContext = if (displayId == null) instrumentation.context else instrumentation.targetContext
         val intent = Intent(launchContext, NativeMenuAccessibilityTestActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (displayId != null) intent.addFlags(
+            Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
         // Keep ordinary library runs unchanged; Gallery supplies its owned display explicitly.
         val activity = if (displayId == null) instrumentation.startActivitySync(intent) else
             instrumentation.startActivitySync(intent,
@@ -290,7 +292,10 @@ class NativeMaterialButtonContrastIntegrationTest {
                 try { button?.close() }
                 finally {
                     try { root?.removeAllViews() }
-                    finally { activity.finish() }
+                    finally {
+                        // Finishing the Activity alone leaves its owned task in Recents.
+                        if (displayId == null) activity.finish() else activity.finishAndRemoveTask()
+                    }
                 }
             }
         }
