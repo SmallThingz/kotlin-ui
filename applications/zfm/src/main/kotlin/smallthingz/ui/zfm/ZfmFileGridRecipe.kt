@@ -7,6 +7,7 @@ import android.text.BoringLayout
 import android.text.Layout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.view.Gravity
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.text.font.FontStyle
@@ -39,21 +40,25 @@ data class ZfmFileGridRecipe(
         return if (compact) ((width.toLong() * 9 + 8) / 16).toInt() else width
     }
 
-    /** Keep the owner's filename View; one-line layout bypasses its two-line fitting recipe. */
+    /** Normal grid captions reserve two font-scaled lines; compact captions grow only when paid. */
     fun bindCompactFilename(label: ZfmFilenameText, name: String, compact: Boolean) {
-        label.setSingleLine(compact)
-        label.maxLines = if (compact) 1 else 2
-        label.ellipsize = if (compact) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
+        bindCompactFilename(label, name, compact, twoLineCompact = false)
+    }
+
+    /** Keep natural wrapping for the preview's measured two-line height-credit probe. */
+    fun bindCompactFilename(label: ZfmFilenameText, name: String, compact: Boolean,
+        twoLineCompact: Boolean) {
+        val singleLine = compact && !twoLineCompact
+        label.setSingleLine(singleLine)
+        label.minLines = if (compact) 1 else 2
+        label.maxLines = if (singleLine) 1 else 2
+        // Start at the same caption baseline without replacing horizontal/bidi alignment.
+        label.gravity = (label.gravity and Gravity.VERTICAL_GRAVITY_MASK.inv()) or Gravity.TOP
+        label.ellipsize = if (singleLine) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
         // The previous two-line fit may contain a synthetic newline or ellipsis.
         // The owner has already bound this SAME raw name through bindName.
         if (!TextUtils.equals(label.text, name)) label.text = name
         label.requestLayout()
-    }
-
-    /** Opt-in for a preview that pays the measured extra caption height before drawing. */
-    fun bindCompactFilename(label: ZfmFilenameText, name: String, compact: Boolean,
-        twoLineCompact: Boolean) {
-        bindCompactFilename(label, name, compact && !twoLineCompact)
     }
 
     /** Cache per configuration; callers subtract their own viewport insets before choosing spans. */
