@@ -120,6 +120,7 @@ open class NativeMaterialButtonView private constructor(
     private var leadingOriginalImportance = IMPORTANT_FOR_ACCESSIBILITY_AUTO
     private var leadingExposed = false
     private var displayedInk = Color.TRANSPARENT
+    private var requestedInk = Color.TRANSPARENT
     private var indicationInk = Color.TRANSPARENT
     private var inputReady = false
     var compactPadding = false
@@ -303,6 +304,7 @@ open class NativeMaterialButtonView private constructor(
         if (closed) return
         action = onClick
         indicationInk = indicationColor
+        requestedInk = contentColor
         if (isEnabled == enabled) input.bind(enabled, indicationInk) else isEnabled = enabled
         isFocusable = enabled
         label.setText(text)
@@ -407,7 +409,11 @@ open class NativeMaterialButtonView private constructor(
         val colors = colorMotion ?: return
         val fill = colors.color(0)
         var ink = colors.color(1)
-        if (colors.isInterpolating && Color.alpha(fill) == 255 && Color.alpha(ink) == 255 &&
+        // Enabling admits input immediately, including the retarget's first (elapsed=0) paint.
+        // A disabled alpha may still be in flight; calculateContrast composites it over fill.
+        val enabledOpaqueTarget = isEnabled && Color.alpha(requestedInk) == 255 && ink != requestedInk
+        if (Color.alpha(fill) == 255 &&
+            (colors.isInterpolating && Color.alpha(ink) == 255 || enabledOpaqueTarget) &&
             ColorUtils.calculateContrast(ink, fill) < 4.5) {
             ink = if (ColorUtils.calculateContrast(Color.BLACK, fill) >= ColorUtils.calculateContrast(Color.WHITE, fill)) Color.BLACK else Color.WHITE
         }
