@@ -220,7 +220,7 @@ class NativeAnchoredDropdown private constructor(
         val showSelectionMark: Boolean, val select: (T) -> Unit,
         val onTerminal: () -> Unit,
     ) {
-        val origin = IntArray(2).also(anchor::getLocationOnScreen)
+        val origin = IntArray(2)
         val observed = IntArray(2)
         val root = object : FrameLayout(context) {
             private var confirmationKey = KeyEvent.KEYCODE_UNKNOWN
@@ -441,6 +441,8 @@ class NativeAnchoredDropdown private constructor(
             root.accessibilityPaneTitle = content.label
             overlay.show()
             if (disposed) return
+            // Modal takeover may have restored the form from an in-flight Back translation.
+            anchor.getLocationOnScreen(origin)
             root.getLocationOnScreen(observed)
             modalX = observed[0]; modalY = observed[1]
             modalWidth = root.width; modalHeight = root.height

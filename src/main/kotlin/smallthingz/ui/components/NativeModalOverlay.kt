@@ -9,7 +9,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
-import androidx.activity.OnBackPressedCallback
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.annotation.RequiresApi
@@ -60,6 +60,7 @@ internal class NativeModalOverlay(
                 siblings += SiblingState(sibling)
                 highestZ = maxOf(highestZ, sibling.z)
             }
+            NativeBackPreview.retireInWindow(host)
             siblings.forEach { it.suppress() }
             layer.z = highestZ
             host.addView(layer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -115,15 +116,16 @@ internal class NativeModalOverlay(
         val dismiss = { if (!closed) onBack() }
         val owner = layer.findViewTreeOnBackPressedDispatcherOwner()
             ?: activity as? OnBackPressedDispatcherOwner
+        val callback = NativeBackPreview(true, target = { layer }, revealBehind = { true }, travelDp = 0f, commit = { dismiss() })
         if (owner == null) {
-            if (Build.VERSION.SDK_INT < 33) return null
-            return ModalOverlayBackApi33.register(layer, activity, dismiss)
-        }
-        val callback = object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = dismiss()
+            return when {
+                Build.VERSION.SDK_INT >= 34 -> ModalOverlayBackApi34.register(layer, activity, callback)
+                Build.VERSION.SDK_INT >= 33 -> ModalOverlayBackApi33.register(layer, activity, dismiss)
+                else -> null
+            }
         }
         owner.onBackPressedDispatcher.addCallback(callback)
-        return callback::remove
+        return { callback.retirePreview(); callback.remove() }
     }
 
     private fun findActivity(context: Context): Activity? {
@@ -146,4 +148,21 @@ private object ModalOverlayBackApi33 {
         dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
         return { dispatcher.unregisterOnBackInvokedCallback(callback) }
     }
+}
+
+@RequiresApi(34)
+private object ModalOverlayBackApi34 {
+    fun register(layer: View, activity: Activity?, preview: NativeBackPreview): (() -> Unit)? {
+        val dispatcher = layer.findOnBackInvokedDispatcher() ?: activity?.onBackInvokedDispatcher ?: return null
+        val callback = object : android.window.OnBackAnimationCallback {
+            override fun onBackStarted(event: android.window.BackEvent) = preview.handleOnBackStarted(event.compat())
+            override fun onBackProgressed(event: android.window.BackEvent) = preview.handleOnBackProgressed(event.compat())
+            override fun onBackCancelled() = preview.handleOnBackCancelled()
+            override fun onBackInvoked() = preview.handleOnBackPressed()
+        }
+        dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
+        return { preview.retirePreview(); dispatcher.unregisterOnBackInvokedCallback(callback) }
+    }
+
+    private fun android.window.BackEvent.compat() = BackEventCompat(touchX, touchY, progress, swipeEdge)
 }
