@@ -120,7 +120,12 @@ class NativeAnchoredDropdownInertiaIntegrationTest {
                 ), onTerminal = { terminal++ }) { selections += it })
             }
             fun overlay() = root.getChildAt(1) as ViewGroup
-            fun footer() = overlay().getChildAt(2) as NativeDropdown<*>
+            fun footer(): NativeMenuRowView<*> {
+                val surface = overlay().getChildAt(2) as NativeMenuSurface
+                val clip = surface.getChildAt(0) as ViewGroup
+                return (0 until clip.childCount).map(clip::getChildAt)
+                    .filterIsInstance<NativeMenuRowView<*>>().single()
+            }
             fun press(key: Int) {
                 assertTrue(overlay().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)))
                 assertTrue(overlay().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key)))

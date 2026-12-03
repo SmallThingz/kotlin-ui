@@ -1,5 +1,6 @@
 package smallthingz.ui.components
 
+import android.app.ActivityOptions
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -73,6 +74,51 @@ class NativeMaterialButtonContrastIntegrationTest {
         assertEquals("Color publication never activates the action", 0, f.clicks)
     }
 
+    @Test fun opaqueDisabledStatusKeepsReadableFirstPaintAfterInterruptedEnabledTransition() = withButton { f ->
+        val label = f.button.label
+        val input = f.button.nativeClickEndpoint
+        val statusInk = 0xffc4c7c7.toInt()
+        for (targetInk in listOf(statusInk, disabledInk)) {
+            f.seed(false, disabledFill, disabledInk)
+            f.bind(true, stopFill, stopInk, "Working")
+            f.frame(32)
+            val retainedFill = f.state.color(0)
+            val retainedInk = f.state.color(1)
+            assertTrue(Color.alpha(retainedInk) in 1..254)
+            assertTrue("Positive control: the interrupted raw alpha is unreadable",
+                ColorUtils.calculateContrast(retainedInk, retainedFill) < 4.5)
+            f.assertReadable()
+
+            f.bindAtCurrentFrame(false, stopFill, targetInk, "Stopping")
+            assertFalse(f.button.isEnabled)
+            assertFalse(f.button.isFocusable)
+            assertFalse("Inspect the actual elapsed-zero publication", f.motion.isInterpolating)
+            assertEquals(retainedFill, f.state.color(0))
+            assertEquals("Retarget raw motion, not the corrected enabled paint", retainedInk, f.state.color(1))
+            if (targetInk == statusInk) {
+                f.assertReadable()
+                for (ms in listOf(8, 40, 80, 120, 160)) {
+                    f.frame(ms)
+                    f.assertReadable()
+                }
+            } else {
+                // A deliberately translucent disabled target must not inherit the opaque clamp.
+                assertEquals(retainedInk, f.publishedInk())
+                for (ms in listOf(8, 40, 80, 120, 160)) {
+                    f.frame(ms)
+                    assertEquals(f.state.color(0), f.button.sampledContainerColor)
+                    assertEquals(f.state.color(1), f.publishedInk())
+                }
+            }
+            assertEquals(stopFill, f.button.sampledContainerColor)
+            assertEquals("Settled target remains exact", targetInk, f.publishedInk())
+            assertFalse(f.motion.isInterpolating)
+        }
+        assertSame(label, f.button.label)
+        assertSame(input, f.button.nativeClickEndpoint)
+        assertEquals("Status paint never activates the action", 0, f.clicks)
+    }
+
     @Test fun disabledAndIntentionalTranslucencyKeepTheirPaintAndOpaqueEndpointsStayExact() = withButton { f ->
         fun unchanged(enabled: Boolean, initialFill: Int, initialInk: Int, targetFill: Int, targetInk: Int) {
             f.seed(enabled, initialFill, initialInk)
@@ -137,12 +183,23 @@ class NativeMaterialButtonContrastIntegrationTest {
             motion.snap(fill, ink)
         }
 
-        fun bind(enabled: Boolean, fill: Int, ink: Int) {
-            button.bind("Save", enabled, fill, ink, onClick = { clicks++ })
+        fun bind(enabled: Boolean, fill: Int, ink: Int, text: String = "Save") {
+            button.bind(text, enabled, fill, ink, onClick = { clicks++ })
             origin = ColorTransition::class.java.getDeclaredField("lastFrame").run {
                 isAccessible = true
                 checkNotNull(get(state) as Long?)
             }
+        }
+
+        fun bindAtCurrentFrame(enabled: Boolean, fill: Int, ink: Int, text: String) {
+            // retarget samples max(now, lastFrame). Freeze that sample beyond wall-clock
+            // execution so slow raster assertions cannot advance this interrupted transition.
+            // Subsequent frames remain explicit; the whole fixture runs in one Main turn.
+            ColorTransition::class.java.getDeclaredField("lastFrame").apply {
+                isAccessible = true
+                set(state, Long.MAX_VALUE / 2)
+            }
+            bind(enabled, fill, ink, text)
         }
 
         fun frame(ms: Int) {
@@ -182,8 +239,24 @@ class NativeMaterialButtonContrastIntegrationTest {
     }
 
     private fun withButton(block: (Fixture) -> Unit) {
-        val activity = instrumentation.startActivitySync(Intent(instrumentation.context,
-            NativeMenuAccessibilityTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val args = InstrumentationRegistry.getArguments()
+        val displayId = if (args.containsKey("markupDisplayId")) {
+            requireNotNull(args.getString("markupDisplayId")?.toIntOrNull()) {
+                "markupDisplayId must identify the coordinator-owned nondefault display"
+            }.also { require(it > 0) { "The supplied fixture display must be nondefault" } }
+        } else null
+        // The isolated consumer registers this private fixture in its target manifest so
+        // startActivitySync stays in the instrumented process. Ordinary library runs keep
+        // their existing test-package registration and launch behavior.
+        val launchContext = if (displayId == null) instrumentation.context else instrumentation.targetContext
+        val intent = Intent(launchContext, NativeMenuAccessibilityTestActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (displayId != null) intent.addFlags(
+            Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+        // Keep ordinary library runs unchanged; Gallery supplies its owned display explicitly.
+        val activity = if (displayId == null) instrumentation.startActivitySync(intent) else
+            instrumentation.startActivitySync(intent,
+                ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle())
         var button: NativeMaterialButtonView? = null
         var root: FrameLayout? = null
         try {
@@ -206,6 +279,8 @@ class NativeMaterialButtonContrastIntegrationTest {
             main {
                 val view = checkNotNull(button)
                 assertTrue("Use a genuinely mounted view", view.isAttachedToWindow && view.isShown)
+                if (displayId != null)
+                    assertEquals("Fixture must remain on its admitted display", displayId, checkNotNull(view.display).displayId)
                 assertFalse("The fixture root owns focus; no platform focus layer in this color-only oracle", view.hasFocus())
                 val icon = ColorDrawable(Color.WHITE)
                 view.setLeadingIcon(icon)
@@ -215,7 +290,13 @@ class NativeMaterialButtonContrastIntegrationTest {
         } finally {
             main {
                 try { button?.close() }
-                finally { root?.removeAllViews(); activity.finish() }
+                finally {
+                    try { root?.removeAllViews() }
+                    finally {
+                        // Finishing the Activity alone leaves its owned task in Recents.
+                        if (displayId == null) activity.finish() else activity.finishAndRemoveTask()
+                    }
+                }
             }
         }
     }

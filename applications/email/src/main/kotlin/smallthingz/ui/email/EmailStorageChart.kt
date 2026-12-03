@@ -21,14 +21,24 @@ class EmailStorageChart(context: Context) : View(context) {
     private val preferredDiameter = (128 * resources.displayMetrics.density).roundToInt()
     private var ends = FloatArray(0)
     private var palette: NativeColorScheme? = null
+    private var slicePaints: IntArray? = null
 
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
-    fun bind(bytes: List<Long>, colors: NativeColorScheme) {
+    fun bind(bytes: List<Long>, colors: NativeColorScheme) = bindPalette(bytes, colors, null)
+
+    /** The caller supplies one paint per value and can reuse the same paints in its legend. */
+    fun bind(bytes: List<Long>, colors: NativeColorScheme, sliceColors: List<Int>) {
+        require(bytes.size == sliceColors.size)
+        bindPalette(bytes, colors, sliceColors.toIntArray())
+    }
+
+    private fun bindPalette(bytes: List<Long>, colors: NativeColorScheme, sliceColors: IntArray?) {
         require(bytes.all { it >= 0 })
         palette = colors
+        slicePaints = sliceColors
         grain = bindGrainLayer(grain, colors.foregroundGrain)
         val total = bytes.sumOf { it.toDouble() }
         var cumulative = 0.0
@@ -82,7 +92,7 @@ class EmailStorageChart(context: Context) : View(context) {
         for (index in ends.indices) {
             val end = ends[index]
             if (end > start) {
-                paint.color = categoryColor(index, colors)
+                paint.color = slicePaints?.get(index) ?: categoryColor(index, colors)
                 canvas.drawArc(bounds, start - 90f, end - start, false, paint)
             }
             start = end

@@ -11,7 +11,7 @@ import smallthingz.ui.common.mergedButtonGroup
 import smallthingz.ui.input.phase.NativePointerLayerShape
 
 /** A sheet omits its recipe's bottom padding when its actions own the visual footer clearance. */
-internal interface NativeActionFooter {
+interface NativeActionFooter {
     val isActionFooter: Boolean
 }
 

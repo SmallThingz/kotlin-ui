@@ -8,7 +8,6 @@ import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Region
@@ -22,7 +21,6 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.ViewOutlineProvider
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -174,15 +172,20 @@ class NativeAnchoredDropdown private constructor(
 
     fun <T> openChoices(anchor: View, content: NativeDropdownContent<T>,
         presentation: NativeDropdownChoicePresentation<T>, onTerminal: () -> Unit, onSelected: (T) -> Unit): Boolean =
+        openChoices(anchor, content, presentation, true, onTerminal, onSelected)
+
+    /** Optional mark affects the paint and width of the choice row. Its selected semantics stay on the row. */
+    fun <T> openChoices(anchor: View, content: NativeDropdownContent<T>, presentation: NativeDropdownChoicePresentation<T>,
+        showSelectionMark: Boolean, onTerminal: () -> Unit, onSelected: (T) -> Unit): Boolean =
         openSession(anchor, content, DropdownSelectionPolicy.EXPLICIT, true, DropdownDismissPolicy.COMMIT,
-            presentation, onTerminal, onSelected)
+            presentation, onTerminal, onSelected, showSelectionMark)
 
     /** Rebind live decoration without changing the wheel's options, selection or focused row. */
     fun refreshOptionContent() { refreshCurrentOptions?.invoke() }
 
     private fun <T> openSession(anchor: View, content: NativeDropdownContent<T>, selectionPolicy: DropdownSelectionPolicy,
         choiceRows: Boolean, dismissPolicy: DropdownDismissPolicy, presentation: NativeDropdownChoicePresentation<T>?,
-        onTerminal: () -> Unit, onSelected: (T) -> Unit): Boolean {
+        onTerminal: () -> Unit, onSelected: (T) -> Unit, showSelectionMark: Boolean = true): Boolean {
         close()
         // A terminal callback can synchronously establish a newer session.
         if (sessionIdentity != null || !anchor.isAttachedToWindow || !anchor.isShown || anchor.width <= 0 || anchor.height <= 0) return false
@@ -191,7 +194,7 @@ class NativeAnchoredDropdown private constructor(
         if (!content.canOpen(selectionPolicy) && presentation?.footer == null) return false
         require(options.distinct().size == options.size) { "Choice identities must be unique" }
         val session = Session(anchor, content.copy(options = options), selected, selectionPolicy, choiceRows,
-            dismissPolicy, presentation, onSelected, onTerminal)
+            dismissPolicy, presentation, showSelectionMark, onSelected, onTerminal)
         sessionIdentity = session
         dismissCurrent = session::dispose
         refreshCurrentOptions = if (presentation != null) session::refreshOptionContent else null
@@ -214,7 +217,7 @@ class NativeAnchoredDropdown private constructor(
         val anchor: View, val content: NativeDropdownContent<T>, val initial: Int,
         val selectionPolicy: DropdownSelectionPolicy, val choiceRows: Boolean,
         val dismissPolicy: DropdownDismissPolicy, val presentation: NativeDropdownChoicePresentation<T>?,
-        val select: (T) -> Unit,
+        val showSelectionMark: Boolean, val select: (T) -> Unit,
         val onTerminal: () -> Unit,
     ) {
         val origin = IntArray(2).also(anchor::getLocationOnScreen)
@@ -319,21 +322,34 @@ class NativeAnchoredDropdown private constructor(
             override fun onCancelPendingInputEvents() { pointer = -1; super.onCancelPendingInputEvents() }
         }
         val wheel = Wheel()
-        private val footerView: NativeDropdown<T>? = presentation?.footer?.let { footer ->
-            face(content.copy(label = footer.label, optionLabel = { footer.label }), optionRow = true, choiceRow = true) { _, _ ->
-                if (liveInput() && !closing && (plan == null || reveal >= 1f)) {
-                    dispose()
-                    footer.onActivate()
+        private val menuRecipe = appearance.modals.anchoredPanel
+        private val footerView: NativeMenuRowView<View>? = presentation?.footer?.let { footer ->
+            val menuColors = menuRecipe.colors(colors)
+            val icons = object : NativeMenuIcons<View> {
+                override val check = footer.leadingIcon()
+                override fun create(context: Context, icon: View, color: Int) = icon
+                override fun bind(view: View, icon: View, color: Int) {
+                    (view as? NativeDecorativeIconView)?.setColorImmediately(color)
                 }
-            }.apply {
-                bindOptionContent(NativeDropdownOptionContent(leading = footer.leadingIcon()))
-                optionAccessibilityLabel = footer.label
+            }
+            NativeMenuRowView(context, appearance.typography.buttonLabelStyle, density, resolver,
+                menuColors, icons) { false }.apply {
+                pointerRoot = root
+                bindAction(NativeMenuAction(footer.label, icons.check) {
+                    if (liveInput() && !closing && (plan == null || reveal >= 1f)) {
+                        dispose()
+                        footer.onActivate()
+                    }
+                }.resolve(colors), menuColors)
+                contentDescription = footer.label
                 repeat(childCount) { getChildAt(it).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
-                clipToOutline = true
-                outlineProvider = object : ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: Outline) =
-                        outline.setRoundRect(0, 0, view.width, view.height, style.cornerRadiusDp * density.density)
-                }
+            }
+        }
+        private val footerSurface: NativeMenuSurface? = footerView?.let { row ->
+            NativeMenuSurface(context, density, menuRecipe, menuRecipe.surfaceColor(colors)).apply {
+                bindGrain(colors.popupGrain)
+                setBody(row)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
         }
         val rows = SparseArray<NativeDropdown<T>>()
@@ -368,7 +384,7 @@ class NativeAnchoredDropdown private constructor(
             line.toPx()
         } else 0f
         private val minimumTarget = (48f * density.density).roundToInt()
-        private val footerHeight = maxOf(minimumTarget, (20f * density.density + lineHeight).roundToInt())
+        private var footerHeight = 0
         var rowHeight = if (presentation == null) anchorHeight else maxOf(anchorHeight,
             (72f * density.density).roundToInt(), (20f * density.density + 2f * lineHeight).roundToInt())
         var rowWidth = anchorWidth
@@ -419,7 +435,7 @@ class NativeAnchoredDropdown private constructor(
             root.configureNativeFocusParking()
             root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
             root.addView(wheel)
-            footerView?.let(root::addView)
+            footerSurface?.let(root::addView)
             scrim.isFocusable = false
             scrim.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             root.accessibilityPaneTitle = content.label
@@ -440,6 +456,11 @@ class NativeAnchoredDropdown private constructor(
                 rowWidth = maxOf(anchorWidth, (presentation.minimumWidthDp * density.density).roundToInt())
                     .coerceAtMost(right - left)
                 if (rowWidth == 0) { dispose(); return }
+                footerSurface?.let {
+                    it.measure(exact(rowWidth), unspecified())
+                    footerHeight = it.measuredHeight
+                    readSafeEdges()
+                }
                 if (anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL) x += anchorWidth - rowWidth
                 x = x.coerceIn(left, right - rowWidth)
                 val minimum = if (content.options.isEmpty()) footerHeight else minimumTarget
@@ -463,7 +484,7 @@ class NativeAnchoredDropdown private constructor(
             wheel.layoutParams = FrameLayout.LayoutParams(rowWidth, root.height).apply {
                 gravity = Gravity.TOP or Gravity.LEFT; leftMargin = x
             }
-            footerView?.layoutParams = FrameLayout.LayoutParams(rowWidth, footerHeight).apply {
+            footerSurface?.layoutParams = FrameLayout.LayoutParams(rowWidth, footerHeight).apply {
                 gravity = Gravity.TOP or Gravity.LEFT; leftMargin = x
             }
             overlay.relayout()
@@ -505,8 +526,9 @@ class NativeAnchoredDropdown private constructor(
 
         private fun updateFooter(progress: Float) {
             val command = footerView ?: return
-            command.translationY = if (plan == null) anchorY.toFloat() else wheel.extents().second + footerGap
-            command.alpha = progress
+            val surface = checkNotNull(footerSurface)
+            surface.translationY = if (plan == null) anchorY.toFloat() else wheel.extents().second + footerGap
+            surface.alpha = progress
             val active = !closing && progress >= 1f
             command.isFocusable = active
             command.importantForAccessibility = if (active) View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -522,6 +544,7 @@ class NativeAnchoredDropdown private constructor(
                 if (!disposed && rows[index] === source && (selectionPolicy == DropdownSelectionPolicy.PROGRESSIVE ||
                         source.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_YES)) collapse(index)
             }.apply {
+                if (!showSelectionMark) hideChoiceMark()
                 optionAccessibilityLabel = label
                 isSelected = index == selectedPosition
                 bindOptionContent(presentation?.optionContent?.invoke(option, null))
@@ -958,7 +981,7 @@ class NativeAnchoredDropdown private constructor(
                 paint.style = Paint.Style.FILL; paint.color = palette.collapsed
                 canvas.drawPath(path, paint)
                 super.draw(canvas)
-                drawOverflowCues(canvas)
+                drawOverflowCues(canvas, foreground = false)
                 // The slot never moves. Its divider and outline share the existing group border role.
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = customStroke
@@ -967,6 +990,8 @@ class NativeAnchoredDropdown private constructor(
                     canvas.drawLine(0f, anchorY.toFloat(), width.toFloat(), anchorY.toFloat(), paint)
                     canvas.drawLine(0f, (anchorY + rowHeight).toFloat(), width.toFloat(), (anchorY + rowHeight).toFloat(), paint)
                 }
+                // Only the glyphs cover the divider. Its remaining length stays above the edge fade.
+                drawOverflowCues(canvas, foreground = true)
                 canvas.restoreToCount(saved)
                 if (paint.strokeWidth > 0f) canvas.drawPath(path, paint)
                 if (collapseAfterDraw) {
@@ -975,21 +1000,25 @@ class NativeAnchoredDropdown private constructor(
                 }
             }
 
-            private fun drawOverflowCues(canvas: Canvas) {
+            private fun drawOverflowCues(canvas: Canvas, foreground: Boolean) {
                 if (viewport == null || reveal <= 0f) return
-                if (previousCue.visibility == VISIBLE) drawCue(canvas, revealTop, upward = true, target = previousCue)
-                if (nextCue.visibility == VISIBLE) drawCue(canvas, revealBottom, upward = false, target = nextCue)
+                if (previousCue.visibility == VISIBLE) drawCue(canvas, revealTop, upward = true, target = previousCue, foreground = foreground)
+                if (nextCue.visibility == VISIBLE) drawCue(canvas, revealBottom, upward = false, target = nextCue, foreground = foreground)
             }
 
-            private fun drawCue(canvas: Canvas, edge: Float, upward: Boolean, target: View) {
+            private fun drawCue(canvas: Canvas, edge: Float, upward: Boolean, target: View, foreground: Boolean) {
                 val saved = canvas.save()
                 canvas.translate(0f, edge)
                 if (!upward) canvas.scale(1f, -1f)
-                cuePaint.style = Paint.Style.FILL
-                cuePaint.shader = cueFade
-                cuePaint.alpha = (255 * reveal).roundToInt()
-                canvas.drawRect(0f, 0f, width.toFloat(), cueHeight, cuePaint)
-                cuePaint.shader = null
+                if (!foreground) {
+                    cuePaint.style = Paint.Style.FILL
+                    cuePaint.shader = cueFade
+                    cuePaint.alpha = (255 * reveal).roundToInt()
+                    canvas.drawRect(0f, 0f, width.toFloat(), cueHeight, cuePaint)
+                    cuePaint.shader = null
+                    canvas.restoreToCount(saved)
+                    return
+                }
                 cuePaint.color = palette.ink
                 cuePaint.alpha = (220 * reveal).roundToInt()
                 cuePaint.strokeWidth = 1.5f * density.density
