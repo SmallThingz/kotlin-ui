@@ -1,5 +1,6 @@
 package smallthingz.ui.components
 
+import android.app.ActivityOptions
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -238,8 +239,18 @@ class NativeMaterialButtonContrastIntegrationTest {
     }
 
     private fun withButton(block: (Fixture) -> Unit) {
-        val activity = instrumentation.startActivitySync(Intent(instrumentation.context,
-            NativeMenuAccessibilityTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val args = InstrumentationRegistry.getArguments()
+        val displayId = if (args.containsKey("markupDisplayId")) {
+            requireNotNull(args.getString("markupDisplayId")?.toIntOrNull()) {
+                "markupDisplayId must identify the coordinator-owned nondefault display"
+            }.also { require(it > 0) { "The supplied fixture display must be nondefault" } }
+        } else null
+        val intent = Intent(instrumentation.context, NativeMenuAccessibilityTestActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Keep ordinary library runs unchanged; Gallery supplies its owned display explicitly.
+        val activity = if (displayId == null) instrumentation.startActivitySync(intent) else
+            instrumentation.startActivitySync(intent,
+                ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle())
         var button: NativeMaterialButtonView? = null
         var root: FrameLayout? = null
         try {
@@ -262,6 +273,8 @@ class NativeMaterialButtonContrastIntegrationTest {
             main {
                 val view = checkNotNull(button)
                 assertTrue("Use a genuinely mounted view", view.isAttachedToWindow && view.isShown)
+                if (displayId != null)
+                    assertEquals("Fixture must remain on its admitted display", displayId, checkNotNull(view.display).displayId)
                 assertFalse("The fixture root owns focus; no platform focus layer in this color-only oracle", view.hasFocus())
                 val icon = ColorDrawable(Color.WHITE)
                 view.setLeadingIcon(icon)
@@ -271,7 +284,10 @@ class NativeMaterialButtonContrastIntegrationTest {
         } finally {
             main {
                 try { button?.close() }
-                finally { root?.removeAllViews(); activity.finish() }
+                finally {
+                    try { root?.removeAllViews() }
+                    finally { activity.finish() }
+                }
             }
         }
     }
