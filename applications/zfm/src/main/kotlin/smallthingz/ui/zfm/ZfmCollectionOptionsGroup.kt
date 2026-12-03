@@ -30,7 +30,9 @@ class ZfmCollectionOptionsGroup(
         // In touch mode, retain entry focus here until the first keyboard command.
         // Child controls keep their native focus paint and accessibility nodes.
         configureNativeFocusParking()
-        descendantFocusability = FOCUS_AFTER_DESCENDANTS
+        // Keep parking when Android leaves touch mode; AFTER restores window-default
+        // focus before the command group can follow its first eligible forward link.
+        descendantFocusability = FOCUS_BEFORE_DESCENDANTS
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         retainedRows.forEachIndexed { index, row ->
             surface.addRow(row, NativeGroupLayout.LayoutParams(
