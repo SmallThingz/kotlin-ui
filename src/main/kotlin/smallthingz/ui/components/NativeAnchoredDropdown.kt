@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Region
@@ -21,6 +22,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -40,6 +42,7 @@ import smallthingz.ui.text.NativeTypographyRole
 import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.text.view.ParagraphView
 import smallthingz.ui.unit.Density
+import smallthingz.ui.unit.TextUnit
 import smallthingz.ui.util.closePreservingPrimaryFailure
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -63,6 +66,19 @@ data class NativeAnchoredDropdownStyle(
         require(expandMillis >= 0 && settleMillis >= 0 && collapseMillis >= 0)
     }
 }
+
+/** A command at the end of a choice dropdown, outside its browsed and selected values. */
+data class NativeDropdownFooter(
+    val label: String,
+    val leadingIcon: () -> View,
+    val onActivate: () -> Unit,
+)
+
+data class NativeDropdownChoicePresentation<T>(
+    val minimumWidthDp: Int = 0,
+    val optionContent: (T, NativeDropdownOptionContent?) -> NativeDropdownOptionContent? = { _, _ -> null },
+    val footer: NativeDropdownFooter? = null,
+)
 
 /**
  * A window owner for [NativeDropdown] fields. Options retain their original finite order.
@@ -91,9 +107,15 @@ class NativeAnchoredDropdown private constructor(
         internal fun forCommonField(context: Context, overlayHost: FrameLayout, theme: ControlTheme): NativeAnchoredDropdown =
             NativeAnchoredDropdown(context, overlayHost, theme.appearance, theme.colors, theme.density,
                 theme.fontResolver, palette = theme.dropdownColors())
+
+        /** An existing trigger can use the same appearance as an ordinary grouped choice field. */
+        fun forChoiceAnchor(context: Context, overlayHost: FrameLayout, theme: ControlTheme): NativeAnchoredDropdown =
+            forCommonField(context, overlayHost, theme)
     }
 
     private var dismissCurrent: (() -> Unit)? = null
+    private var refreshCurrentOptions: (() -> Unit)? = null
+    val isShowing: Boolean get() = sessionIdentity != null
     @get:JvmSynthetic
     @set:JvmSynthetic
     internal var noiseIntensity = colors.surfacePreset?.foregroundGrain ?: 0f
@@ -147,17 +169,32 @@ class NativeAnchoredDropdown private constructor(
 
     internal fun <T> open(anchor: View, content: NativeDropdownContent<T>, selectionPolicy: DropdownSelectionPolicy,
         choiceRows: Boolean, dismissPolicy: DropdownDismissPolicy,
+        onTerminal: () -> Unit, onSelected: (T) -> Unit): Boolean =
+        openSession(anchor, content, selectionPolicy, choiceRows, dismissPolicy, null, onTerminal, onSelected)
+
+    fun <T> openChoices(anchor: View, content: NativeDropdownContent<T>,
+        presentation: NativeDropdownChoicePresentation<T>, onTerminal: () -> Unit, onSelected: (T) -> Unit): Boolean =
+        openSession(anchor, content, DropdownSelectionPolicy.EXPLICIT, true, DropdownDismissPolicy.COMMIT,
+            presentation, onTerminal, onSelected)
+
+    /** Rebind live decoration without changing the wheel's options, selection or focused row. */
+    fun refreshOptionContent() { refreshCurrentOptions?.invoke() }
+
+    private fun <T> openSession(anchor: View, content: NativeDropdownContent<T>, selectionPolicy: DropdownSelectionPolicy,
+        choiceRows: Boolean, dismissPolicy: DropdownDismissPolicy, presentation: NativeDropdownChoicePresentation<T>?,
         onTerminal: () -> Unit, onSelected: (T) -> Unit): Boolean {
         close()
         // A terminal callback can synchronously establish a newer session.
         if (sessionIdentity != null || !anchor.isAttachedToWindow || !anchor.isShown || anchor.width <= 0 || anchor.height <= 0) return false
         val options = content.options.toList()
         val selected = options.indexOf(content.selected)
-        if (!content.canOpen(selectionPolicy)) return false
+        if (!content.canOpen(selectionPolicy) && presentation?.footer == null) return false
         require(options.distinct().size == options.size) { "Choice identities must be unique" }
-        val session = Session(anchor, content.copy(options = options), selected, selectionPolicy, choiceRows, dismissPolicy, onSelected, onTerminal)
+        val session = Session(anchor, content.copy(options = options), selected, selectionPolicy, choiceRows,
+            dismissPolicy, presentation, onSelected, onTerminal)
         sessionIdentity = session
         dismissCurrent = session::dispose
+        refreshCurrentOptions = if (presentation != null) session::refreshOptionContent else null
         try {
             session.show()
         } catch (failure: Throwable) {
@@ -176,7 +213,8 @@ class NativeAnchoredDropdown private constructor(
     private inner class Session<T>(
         val anchor: View, val content: NativeDropdownContent<T>, val initial: Int,
         val selectionPolicy: DropdownSelectionPolicy, val choiceRows: Boolean,
-        val dismissPolicy: DropdownDismissPolicy, val select: (T) -> Unit,
+        val dismissPolicy: DropdownDismissPolicy, val presentation: NativeDropdownChoicePresentation<T>?,
+        val select: (T) -> Unit,
         val onTerminal: () -> Unit,
     ) {
         val origin = IntArray(2).also(anchor::getLocationOnScreen)
@@ -215,15 +253,23 @@ class NativeAnchoredDropdown private constructor(
                     }
                     return true
                 }
-                if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                if (plan != null && (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == KeyEvent.KEYCODE_DPAD_UP)) {
                     if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && event.hasNoModifiers()) {
                         confirmationKey = KeyEvent.KEYCODE_UNKNOWN
-                        if (selectionPolicy == DropdownSelectionPolicy.EXPLICIT) requestFocus()
-                        settle(settled + if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1)
+                        val down = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                        val command = footerView
+                        if (command?.hasFocus() == true) {
+                            if (!down) requestFocus()
+                        } else if (down && settled == lastPosition && command?.isFocusable == true) {
+                            command.requestFocus()
+                        } else {
+                            if (selectionPolicy == DropdownSelectionPolicy.EXPLICIT) requestFocus()
+                            settle(settled + if (down) 1 else -1)
+                        }
                     }
                     return true
                 }
-                if (selectionPolicy == DropdownSelectionPolicy.EXPLICIT && isFocused &&
+                if (plan != null && selectionPolicy == DropdownSelectionPolicy.EXPLICIT && isFocused &&
                     (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
                         event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_SPACE)) {
                     if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) confirmationKey = event.keyCode
@@ -273,6 +319,23 @@ class NativeAnchoredDropdown private constructor(
             override fun onCancelPendingInputEvents() { pointer = -1; super.onCancelPendingInputEvents() }
         }
         val wheel = Wheel()
+        private val footerView: NativeDropdown<T>? = presentation?.footer?.let { footer ->
+            face(content.copy(label = footer.label, optionLabel = { footer.label }), optionRow = true, choiceRow = true) { _, _ ->
+                if (liveInput() && !closing && (plan == null || reveal >= 1f)) {
+                    dispose()
+                    footer.onActivate()
+                }
+            }.apply {
+                bindOptionContent(NativeDropdownOptionContent(leading = footer.leadingIcon()))
+                optionAccessibilityLabel = footer.label
+                repeat(childCount) { getChildAt(it).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) =
+                        outline.setRoundRect(0, 0, view.width, view.height, style.cornerRadiusDp * density.density)
+                }
+            }
+        }
         val rows = SparseArray<NativeDropdown<T>>()
         private val optionLabels = ArrayList<String>(content.options.size)
         val lastPosition = content.options.lastIndex
@@ -298,8 +361,18 @@ class NativeAnchoredDropdown private constructor(
         var modalY = 0
         var modalWidth = 0
         var modalHeight = 0
-        val rowHeight = anchor.height
-        val rowWidth = anchor.width
+        val anchorHeight = anchor.height
+        val anchorWidth = anchor.width
+        private val lineHeight = if (presentation != null) with(density) {
+            val line = selectedStyle.lineHeight.takeUnless { it == TextUnit.Unspecified } ?: selectedStyle.fontSize
+            line.toPx()
+        } else 0f
+        private val minimumTarget = (48f * density.density).roundToInt()
+        private val footerHeight = maxOf(minimumTarget, (20f * density.density + lineHeight).roundToInt())
+        var rowHeight = if (presentation == null) anchorHeight else maxOf(anchorHeight,
+            (72f * density.density).roundToInt(), (20f * density.density + 2f * lineHeight).roundToInt())
+        var rowWidth = anchorWidth
+        private val footerGap = (6f * density.density).roundToInt()
         private var collapseAfterDraw = false
         private val startCollapse = Runnable {
             if (closing && !disposed && !retiring) animate(settled.toFloat(), 0f, style.collapseMillis) {
@@ -311,7 +384,7 @@ class NativeAnchoredDropdown private constructor(
             anchor.getLocationOnScreen(observed)
             if (!root.isAttachedToWindow || !anchor.isEnabled || !anchor.acceptsNativeInput() ||
                 !anchor.isShown || !anchor.isAttachedToWindow || observed[0] != origin[0] || observed[1] != origin[1]
-                || anchor.width != rowWidth || anchor.height != rowHeight) dispose()
+                || anchor.width != anchorWidth || anchor.height != anchorHeight) dispose()
             if (!disposed) {
                 root.getLocationOnScreen(observed)
                 if (observed[0] != modalX || observed[1] != modalY || root.width != modalWidth || root.height != modalHeight) dispose()
@@ -346,6 +419,7 @@ class NativeAnchoredDropdown private constructor(
             root.configureNativeFocusParking()
             root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
             root.addView(wheel)
+            footerView?.let(root::addView)
             scrim.isFocusable = false
             scrim.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             root.accessibilityPaneTitle = content.label
@@ -354,22 +428,42 @@ class NativeAnchoredDropdown private constructor(
             root.getLocationOnScreen(observed)
             modalX = observed[0]; modalY = observed[1]
             modalWidth = root.width; modalHeight = root.height
-            val x = origin[0] - observed[0]
+            var x = origin[0] - observed[0]
             anchorY = origin[1] - observed[1]
             if (Build.VERSION.SDK_INT >= 30) {
                 windowBounds.set(context.getSystemService(WindowManager::class.java).currentWindowMetrics.bounds)
             }
             readSafeEdges()
+            if (presentation != null) {
+                val left = (visibleFrame.left - modalX).coerceIn(0, root.width)
+                val right = (visibleFrame.right - modalX).coerceIn(left, root.width)
+                rowWidth = maxOf(anchorWidth, (presentation.minimumWidthDp * density.density).roundToInt())
+                    .coerceAtMost(right - left)
+                if (rowWidth == 0) { dispose(); return }
+                if (anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL) x += anchorWidth - rowWidth
+                x = x.coerceIn(left, right - rowWidth)
+                val minimum = if (content.options.isEmpty()) footerHeight else minimumTarget
+                if (safeBottom - safeTop < minimum) { dispose(); return }
+                anchorY = anchorY.coerceIn(safeTop, safeBottom - minimum)
+                rowHeight = minOf(if (content.options.isEmpty()) footerHeight else rowHeight, safeBottom - anchorY)
+            }
             if (anchorY < safeTop || anchorY.toLong() + rowHeight > safeBottom) { dispose(); return }
             val geometry = NativeDropdownViewport(safeTop, safeBottom, anchorY, rowHeight)
             viewport = geometry
-            val up = geometry.slotsAbove(content.options.size)
-            val down = geometry.slotsBelow(content.options.size)
-            // An unavailable stored value has no wheel row. Browse from the first real option.
-            val layout = NativeAnchoredDropdownPlan(content.options.size, initial.coerceAtLeast(0), up, down)
-            plan = layout; settled = layout.selectedPosition; position = settled.toFloat()
-            if (initial >= 0) selectedPosition = settled
+            if (content.options.isNotEmpty()) {
+                val up = geometry.slotsAbove(content.options.size)
+                val down = geometry.slotsBelow(content.options.size)
+                // An unavailable stored value has no wheel row. Browse from the first real option.
+                val layout = NativeAnchoredDropdownPlan(content.options.size, initial.coerceAtLeast(0), up, down)
+                plan = layout; settled = layout.selectedPosition; position = settled.toFloat()
+                if (initial >= 0) selectedPosition = settled
+            } else {
+                wheel.visibility = View.GONE
+            }
             wheel.layoutParams = FrameLayout.LayoutParams(rowWidth, root.height).apply {
+                gravity = Gravity.TOP or Gravity.LEFT; leftMargin = x
+            }
+            footerView?.layoutParams = FrameLayout.LayoutParams(rowWidth, footerHeight).apply {
                 gravity = Gravity.TOP or Gravity.LEFT; leftMargin = x
             }
             overlay.relayout()
@@ -382,6 +476,12 @@ class NativeAnchoredDropdown private constructor(
             geometryObserver = observer
             observer.addOnPreDrawListener(geometryGuard)
             anchor.addOnAttachStateChangeListener(anchorDetach)
+            if (plan == null) {
+                scrim.alpha = style.scrimOpacity
+                updateFooter(1f)
+                footerView?.requestFocus()
+                return
+            }
             animate(position, 1f, style.expandMillis) {}
         }
 
@@ -400,6 +500,17 @@ class NativeAnchoredDropdown private constructor(
             }
             safeTop = nativeDropdownLocalEdge(top, modalY, root.height)
             safeBottom = nativeDropdownLocalEdge(bottom, modalY, root.height)
+            if (footerView != null && content.options.isNotEmpty()) safeBottom -= footerHeight + footerGap
+        }
+
+        private fun updateFooter(progress: Float) {
+            val command = footerView ?: return
+            command.translationY = if (plan == null) anchorY.toFloat() else wheel.extents().second + footerGap
+            command.alpha = progress
+            val active = !closing && progress >= 1f
+            command.isFocusable = active
+            command.importantForAccessibility = if (active) View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
 
         fun createRow(index: Int): NativeDropdown<T> {
@@ -413,8 +524,21 @@ class NativeAnchoredDropdown private constructor(
             }.apply {
                 optionAccessibilityLabel = label
                 isSelected = index == selectedPosition
+                bindOptionContent(presentation?.optionContent?.invoke(option, null))
                 repeat(childCount) { getChildAt(it).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
             }
+        }
+
+        fun refreshOptionContent() {
+            val current = presentation ?: return
+            val layout = plan ?: return
+            if (disposed || retiring || closing) return
+            for (slot in 0 until rows.size()) {
+                val row = rows.valueAt(slot)
+                val option = content.options[layout.optionAt(rows.keyAt(slot))]
+                row.bindOptionContent(current.optionContent(option, row.currentOptionContent()))
+            }
+            wheel.updatePositions()
         }
 
         private fun liveInput(strictGeometry: Boolean = true): Boolean {
@@ -423,7 +547,7 @@ class NativeAnchoredDropdown private constructor(
                 !root.hasWindowFocus() || root.parent !== overlayHost || root.windowToken != anchor.windowToken) return false
             if (!strictGeometry) return true // Pre-draw owns ongoing geometry/inset freshness.
             anchor.getLocationOnScreen(observed)
-            if (observed[0] != origin[0] || observed[1] != origin[1] || anchor.width != rowWidth || anchor.height != rowHeight) return false
+            if (observed[0] != origin[0] || observed[1] != origin[1] || anchor.width != anchorWidth || anchor.height != anchorHeight) return false
             root.getLocationOnScreen(observed)
             if (observed[0] != modalX || observed[1] != modalY || root.width != modalWidth || root.height != modalHeight) return false
             readSafeEdges()
@@ -486,6 +610,7 @@ class NativeAnchoredDropdown private constructor(
             if (closing) { if (reveal == 0f) dispose(); return }
             if (plan == null) { dispose(); return }
             closing = true
+            updateFooter(reveal)
             val target = index.coerceIn(0, lastPosition)
             settled = target
             if (activated) publish(target, activated = true)
@@ -537,7 +662,9 @@ class NativeAnchoredDropdown private constructor(
         fun dispose() {
             if (disposed) return
             disposed = true
-            if (sessionIdentity === this) { dismissCurrent = null; sessionIdentity = null }
+            if (sessionIdentity === this) {
+                dismissCurrent = null; refreshCurrentOptions = null; sessionIdentity = null
+            }
             val motion = animator
             animator = null
             wheel.removeCallbacks(startCollapse)
@@ -553,6 +680,7 @@ class NativeAnchoredDropdown private constructor(
             failure = closePreservingPrimaryFailure(failure) { anchor.removeOnAttachStateChangeListener(anchorDetach) }
             for (i in 0 until rows.size()) failure = closePreservingPrimaryFailure(failure, rows.valueAt(i)::close)
             rows.clear()
+            footerView?.let { failure = closePreservingPrimaryFailure(failure, it::close) }
             failure = closePreservingPrimaryFailure(failure, overlay::close)
             failure = closePreservingPrimaryFailure(failure, onTerminal)
             failure?.let { throw it }
@@ -749,6 +877,7 @@ class NativeAnchoredDropdown private constructor(
                 val slotCenter = anchorY + rowHeight / 2f
                 previousCue.place(width, top + inset, bottom - inset, slotCenter, rowHeight, above && below, above)
                 nextCue.place(width, top + inset, bottom - inset, slotCenter, rowHeight, above && below, below)
+                updateFooter(reveal)
                 invalidate()
             }
             private fun updateMountedRows(first: Int, last: Int) {

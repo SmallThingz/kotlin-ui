@@ -24,6 +24,7 @@ import smallthingz.ui.graphics.bindGrainLayer
 import smallthingz.ui.text.view.ParagraphView
 import smallthingz.ui.text.TextStyle
 import smallthingz.ui.text.font.FontFamily
+import smallthingz.ui.text.style.TextOverflow
 import smallthingz.ui.unit.Density
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -40,6 +41,13 @@ data class NativeDropdownColors(
 )
 
 class NativeDropdownIcon(val view: View, val setTint: (Int) -> Unit)
+
+/** Noninteractive option content. The dropdown option remains the single action and accessibility node. */
+data class NativeDropdownOptionContent(
+    val leading: View? = null,
+    val trailing: View? = null,
+    val stateDescription: String? = null,
+)
 
 /** Dropdown trigger and live label presentation. The owner retains selection and popup lifetime. */
 class NativeDropdown<T>(
@@ -69,6 +77,9 @@ class NativeDropdown<T>(
     private var optionHeights: DropdownOptionHeights? = null
     private var choiceLabel = false
     private var closed = false
+    private var leadingSpace = 0
+    private var trailingSpace = 0
+    private var optionContent: NativeDropdownOptionContent? = null
     internal var optionAccessibilityLabel: CharSequence? = null
     override val hasRowAction get() = content != null
     override fun activateRow() { content?.let { open(this, it) } }
@@ -108,6 +119,28 @@ class NativeDropdown<T>(
         selected.wrapDropdownValue()
         optionHeights = heights
     }
+
+    internal fun bindOptionContent(value: NativeDropdownOptionContent?) {
+        val previous = optionContent
+        if (previous == value) return
+        optionContent = value
+        fun replace(old: View?, next: View?) {
+            if (old === next) return
+            if (old != null) removeView(old)
+            if (next != null) {
+                next.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                next.isFocusable = false
+                addView(next)
+            }
+        }
+        replace(previous?.leading, value?.leading)
+        replace(previous?.trailing, value?.trailing)
+        selected.setTextLayout(maxLines = 2, overflow = TextOverflow.Ellipsis)
+        ViewCompat.setStateDescription(this, value?.stateDescription)
+        requestLayout()
+    }
+
+    internal fun currentOptionContent(): NativeDropdownOptionContent? = optionContent
 
     fun bindDescription(description: CharSequence?) {
         if (!closed) arrow.view.contentDescription = description
@@ -179,8 +212,17 @@ class NativeDropdown<T>(
         } else (MeasureSpec.getSize(heightSpec) - dp(10) * 2).coerceAtLeast(0)
         arrow.view.measure(exact(minOf(dp(24), innerWidth)), exact(minOf(dp(24), innerMaximumHeight)))
         iconGap = minOf(dp(10), (innerWidth - arrow.view.measuredWidth).coerceAtLeast(0))
-        textWidth = (innerWidth - arrow.view.measuredWidth - iconGap).coerceAtLeast(0)
         fun heightLimit(limit: Int) = if (unboundedHeight) unspecified() else atMost(limit)
+        val available = (innerWidth - arrow.view.measuredWidth - iconGap).coerceAtLeast(0)
+        val leading = optionContent?.leading
+        val trailing = optionContent?.trailing
+        val leadingWidth = if (leading != null) minOf(dp(24), available) else 0
+        leading?.measure(exact(leadingWidth), exact(minOf(dp(24), innerMaximumHeight)))
+        leadingSpace = if (leading != null) minOf(available, leadingWidth + dp(10)) else 0
+        val center = available - leadingSpace
+        trailing?.measure(atMost((center - dp(40)).coerceAtLeast(0)), heightLimit(innerMaximumHeight))
+        trailingSpace = if (trailing != null) minOf(center, trailing.measuredWidth + dp(6)) else 0
+        textWidth = center - trailingSpace
         val titleHeight = if (choiceLabel) 0 else {
             title.measure(atMost(textWidth), heightLimit(innerMaximumHeight))
             title.measuredHeight
@@ -191,16 +233,22 @@ class NativeDropdown<T>(
         textHeight = titleHeight + textGap + selected.measuredHeight
         val reserved = optionHeights?.height(textWidth, layoutDirection) ?: 0
         val valueHeight = max(selected.measuredHeight, reserved)
-        val height = max(dp(72), dp(10) * 2 + max(titleHeight + textGap + valueHeight, arrow.view.measuredHeight))
+        val height = max(dp(72), dp(10) * 2 + maxOf(titleHeight + textGap + valueHeight, arrow.view.measuredHeight,
+            leading?.measuredHeight ?: 0, trailing?.measuredHeight ?: 0))
         setMeasuredDimension(resolveSize(width, widthSpec), resolveSize(height, heightSpec))
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val rowHeight = (height - dp(10) * 2).coerceAtLeast(0)
         val textY = dp(10) + ((rowHeight - textHeight) / 2f).roundToInt()
-        if (!choiceLabel) placeStart(title, dp(14), textY)
-        placeStart(selected, dp(14), textY + textHeight - selected.measuredHeight)
-        placeStart(arrow.view, dp(14) + textWidth + iconGap,
+        if (!choiceLabel) placeStart(title, dp(14) + leadingSpace, textY)
+        placeStart(selected, dp(14) + leadingSpace, textY + textHeight - selected.measuredHeight)
+        optionContent?.leading?.let { placeStart(it, dp(14), (height - it.measuredHeight) / 2) }
+        optionContent?.trailing?.let {
+            placeStart(it, width - dp(14) - arrow.view.measuredWidth - iconGap - it.measuredWidth,
+                (height - it.measuredHeight) / 2)
+        }
+        placeStart(arrow.view, dp(14) + leadingSpace + textWidth + trailingSpace + iconGap,
             dp(10) + ((rowHeight - arrow.view.measuredHeight) / 2f).roundToInt())
         layoutRowIndication()
     }

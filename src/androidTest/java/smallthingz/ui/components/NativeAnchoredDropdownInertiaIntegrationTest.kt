@@ -5,11 +5,13 @@ import android.content.Intent
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
@@ -76,6 +78,96 @@ class NativeAnchoredDropdownInertiaIntegrationTest {
             action(f)
         } finally {
             main { try { fixture?.owner?.close() } finally { activity.finish() } }
+        }
+    }
+
+    @Test fun existingAnchorChoiceCommitsOnBackWhileFooterDiscardsPendingChoice() {
+        val activity = instrumentation.startActivitySync(Intent(instrumentation.context,
+            NativeMenuAccessibilityTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        lateinit var root: FrameLayout
+        lateinit var anchor: View
+        var owner: NativeAnchoredDropdown? = null
+        val selections = mutableListOf<Int?>()
+        var commands = 0
+        var unread = 4
+        var terminal = 0
+        try {
+            main {
+                val scale = activity.resources.displayMetrics.density
+                root = FrameLayout(activity)
+                anchor = View(activity)
+                root.addView(anchor, FrameLayout.LayoutParams((48 * scale).roundToInt(), (48 * scale).roundToInt(),
+                    Gravity.TOP or Gravity.START).apply { topMargin = (16 * scale).roundToInt() })
+                activity.setContentView(root)
+                val defaults = NativeUiAppearance.Default
+                val appearance = defaults.copy(anchoredDropdown = defaults.anchoredDropdown.copy(
+                    expandMillis = 0, settleMillis = 0, collapseMillis = 0))
+                val theme = smallthingz.ui.common.ControlTheme.resolve(activity, false, appearance)
+                owner = NativeAnchoredDropdown.forChoiceAnchor(activity, root, theme)
+            }
+            await("Choice anchor did not attach") { anchor.isAttachedToWindow && anchor.height > 0 && activity.hasWindowFocus() }
+            val chooser = checkNotNull(owner)
+            fun open(options: List<Int>) {
+                val content = NativeDropdownContent<Int?>("Folders", options.firstOrNull(), options) { "Folder $it" }
+                assertTrue(chooser.openChoices(anchor, content, NativeDropdownChoicePresentation(
+                    minimumWidthDp = 250,
+                    optionContent = { _, previous -> NativeDropdownOptionContent(
+                        leading = previous?.leading ?: View(activity),
+                        trailing = previous?.trailing ?: View(activity).apply { minimumWidth = 30; minimumHeight = 12 },
+                        stateDescription = "$unread unread",
+                    ) },
+                    footer = NativeDropdownFooter("Manage folders", { View(activity) }) { commands++ },
+                ), onTerminal = { terminal++ }) { selections += it })
+            }
+            fun overlay() = root.getChildAt(1) as ViewGroup
+            fun footer() = overlay().getChildAt(2) as NativeDropdown<*>
+            fun press(key: Int) {
+                assertTrue(overlay().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key)))
+                assertTrue(overlay().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key)))
+            }
+            main {
+                open(listOf(0, 1))
+                val wheel = overlay().getChildAt(1) as ViewGroup
+                val initial = (0 until wheel.childCount).map(wheel::getChildAt).filterIsInstance<NativeDropdown<*>>()
+                    .first { it.optionAccessibilityLabel == "Folder 0" }
+                assertTrue(initial.isSelected)
+                val content = checkNotNull(initial.currentOptionContent())
+                assertTrue(initial.width > anchor.width)
+                assertTrue(checkNotNull(content.leading).right < checkNotNull(content.trailing).left)
+                assertEquals("4 unread", ViewCompat.getStateDescription(initial))
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                assertTrue(selections.isEmpty())
+                unread = 8
+                chooser.refreshOptionContent()
+                assertSame(content.leading, initial.currentOptionContent()?.leading)
+                assertEquals("8 unread", ViewCompat.getStateDescription(initial))
+                press(KeyEvent.KEYCODE_BACK)
+                assertEquals(listOf(1), selections)
+                assertEquals(0, commands)
+                assertFalse(chooser.isShowing)
+
+                open(listOf(0, 1))
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                val command = footer()
+                assertTrue(command.performClick())
+                assertFalse(command.performClick())
+                assertEquals(listOf(1), selections)
+                assertEquals(1, commands)
+                assertFalse(chooser.isShowing)
+
+                open(listOf(0))
+                assertTrue(footer().performClick())
+                assertEquals(2, commands)
+                open(emptyList())
+                assertTrue(footer().performClick())
+                assertEquals(3, commands)
+                assertEquals(listOf(1), selections)
+                assertEquals(4, terminal)
+            }
+        } finally {
+            main {
+                try { owner?.close() } finally { activity.finish() }
+            }
         }
     }
 
