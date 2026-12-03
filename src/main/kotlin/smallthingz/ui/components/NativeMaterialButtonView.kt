@@ -409,11 +409,12 @@ open class NativeMaterialButtonView private constructor(
         val colors = colorMotion ?: return
         val fill = colors.color(0)
         var ink = colors.color(1)
-        // Enabling admits input immediately, including the retarget's first (elapsed=0) paint.
-        // A disabled alpha may still be in flight; calculateContrast composites it over fill.
-        val enabledOpaqueTarget = isEnabled && Color.alpha(requestedInk) == 255 && ink != requestedInk
+        // Opaque status ink must remain readable even when input is disabled, including
+        // the retarget's first (elapsed=0) paint with an earlier alpha still in flight.
+        // Deliberately translucent requested ink keeps its existing paint behavior.
+        val opaqueTargetInFlight = Color.alpha(requestedInk) == 255 && ink != requestedInk
         if (Color.alpha(fill) == 255 &&
-            (colors.isInterpolating && Color.alpha(ink) == 255 || enabledOpaqueTarget) &&
+            (colors.isInterpolating && Color.alpha(ink) == 255 || opaqueTargetInFlight) &&
             ColorUtils.calculateContrast(ink, fill) < 4.5) {
             ink = if (ColorUtils.calculateContrast(Color.BLACK, fill) >= ColorUtils.calculateContrast(Color.WHITE, fill)) Color.BLACK else Color.WHITE
         }

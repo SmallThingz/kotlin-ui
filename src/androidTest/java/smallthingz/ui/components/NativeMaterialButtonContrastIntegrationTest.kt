@@ -73,6 +73,51 @@ class NativeMaterialButtonContrastIntegrationTest {
         assertEquals("Color publication never activates the action", 0, f.clicks)
     }
 
+    @Test fun opaqueDisabledStatusKeepsReadableFirstPaintAfterInterruptedEnabledTransition() = withButton { f ->
+        val label = f.button.label
+        val input = f.button.nativeClickEndpoint
+        val statusInk = 0xffc4c7c7.toInt()
+        for (targetInk in listOf(statusInk, disabledInk)) {
+            f.seed(false, disabledFill, disabledInk)
+            f.bind(true, stopFill, stopInk, "Working")
+            f.frame(32)
+            val retainedFill = f.state.color(0)
+            val retainedInk = f.state.color(1)
+            assertTrue(Color.alpha(retainedInk) in 1..254)
+            assertTrue("Positive control: the interrupted raw alpha is unreadable",
+                ColorUtils.calculateContrast(retainedInk, retainedFill) < 4.5)
+            f.assertReadable()
+
+            f.bindAtCurrentFrame(false, stopFill, targetInk, "Stopping")
+            assertFalse(f.button.isEnabled)
+            assertFalse(f.button.isFocusable)
+            assertFalse("Inspect the actual elapsed-zero publication", f.motion.isInterpolating)
+            assertEquals(retainedFill, f.state.color(0))
+            assertEquals("Retarget raw motion, not the corrected enabled paint", retainedInk, f.state.color(1))
+            if (targetInk == statusInk) {
+                f.assertReadable()
+                for (ms in listOf(8, 40, 80, 120, 160)) {
+                    f.frame(ms)
+                    f.assertReadable()
+                }
+            } else {
+                // A deliberately translucent disabled target must not inherit the opaque clamp.
+                assertEquals(retainedInk, f.publishedInk())
+                for (ms in listOf(8, 40, 80, 120, 160)) {
+                    f.frame(ms)
+                    assertEquals(f.state.color(0), f.button.sampledContainerColor)
+                    assertEquals(f.state.color(1), f.publishedInk())
+                }
+            }
+            assertEquals(stopFill, f.button.sampledContainerColor)
+            assertEquals("Settled target remains exact", targetInk, f.publishedInk())
+            assertFalse(f.motion.isInterpolating)
+        }
+        assertSame(label, f.button.label)
+        assertSame(input, f.button.nativeClickEndpoint)
+        assertEquals("Status paint never activates the action", 0, f.clicks)
+    }
+
     @Test fun disabledAndIntentionalTranslucencyKeepTheirPaintAndOpaqueEndpointsStayExact() = withButton { f ->
         fun unchanged(enabled: Boolean, initialFill: Int, initialInk: Int, targetFill: Int, targetInk: Int) {
             f.seed(enabled, initialFill, initialInk)
@@ -137,12 +182,23 @@ class NativeMaterialButtonContrastIntegrationTest {
             motion.snap(fill, ink)
         }
 
-        fun bind(enabled: Boolean, fill: Int, ink: Int) {
-            button.bind("Save", enabled, fill, ink, onClick = { clicks++ })
+        fun bind(enabled: Boolean, fill: Int, ink: Int, text: String = "Save") {
+            button.bind(text, enabled, fill, ink, onClick = { clicks++ })
             origin = ColorTransition::class.java.getDeclaredField("lastFrame").run {
                 isAccessible = true
                 checkNotNull(get(state) as Long?)
             }
+        }
+
+        fun bindAtCurrentFrame(enabled: Boolean, fill: Int, ink: Int, text: String) {
+            // retarget samples max(now, lastFrame). Freeze that sample beyond wall-clock
+            // execution so slow raster assertions cannot advance this interrupted transition.
+            // Subsequent frames remain explicit; the whole fixture runs in one Main turn.
+            ColorTransition::class.java.getDeclaredField("lastFrame").apply {
+                isAccessible = true
+                set(state, Long.MAX_VALUE / 2)
+            }
+            bind(enabled, fill, ink, text)
         }
 
         fun frame(ms: Int) {
