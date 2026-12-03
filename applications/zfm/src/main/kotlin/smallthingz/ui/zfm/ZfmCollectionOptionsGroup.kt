@@ -7,6 +7,7 @@ import android.widget.FrameLayout
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeSettingsRowStyle
+import smallthingz.ui.components.configureNativeFocusParking
 import smallthingz.ui.text.NativeTypographyRole
 import kotlin.math.roundToInt
 
@@ -26,7 +27,9 @@ class ZfmCollectionOptionsGroup(
         require(retainedRows.toSet().size == retainedRows.size) { "Options rows must be distinct" }
         require(retainedRows.all { it.parent == null }) { "Options rows must be unparented" }
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        isFocusable = false
+        // In touch mode, retain entry focus here until the first keyboard command.
+        // Child controls keep their native focus paint and accessibility nodes.
+        configureNativeFocusParking()
         descendantFocusability = FOCUS_AFTER_DESCENDANTS
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         retainedRows.forEachIndexed { index, row ->
@@ -37,6 +40,12 @@ class ZfmCollectionOptionsGroup(
         // Publish the first palette synchronously, without an unpainted group frame.
         theme.groupSurfaces.settingsChoices.bindImmediately(surface, theme.colors)
         retainedRows.forEach { theme.bindButton(it) }
+    }
+
+    override fun focusSearch(direction: Int): View? {
+        // Refresh eligibility after the first layout, including parked entry focus.
+        prepareFocus?.invoke()
+        return super.focusSearch(direction)
     }
 
     override fun focusSearch(focused: View?, direction: Int): View? {
