@@ -144,6 +144,12 @@ class NativeDropdown<T>(
         requestLayout()
     }
 
+    /** A decorative leading view on the trigger. The row retains its action and focus. */
+    fun setLeadingContent(view: View?) {
+        if (closed || optionContent?.leading === view) return
+        bindOptionContent((optionContent ?: NativeDropdownOptionContent()).copy(leading = view))
+    }
+
     internal fun currentOptionContent(): NativeDropdownOptionContent? = optionContent
 
     fun bindDescription(description: CharSequence?) {
