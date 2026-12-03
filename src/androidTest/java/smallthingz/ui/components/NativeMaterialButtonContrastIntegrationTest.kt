@@ -245,7 +245,11 @@ class NativeMaterialButtonContrastIntegrationTest {
                 "markupDisplayId must identify the coordinator-owned nondefault display"
             }.also { require(it > 0) { "The supplied fixture display must be nondefault" } }
         } else null
-        val intent = Intent(instrumentation.context, NativeMenuAccessibilityTestActivity::class.java)
+        // The isolated consumer registers this private fixture in its target manifest so
+        // startActivitySync stays in the instrumented process. Ordinary library runs keep
+        // their existing test-package registration and launch behavior.
+        val launchContext = if (displayId == null) instrumentation.context else instrumentation.targetContext
+        val intent = Intent(launchContext, NativeMenuAccessibilityTestActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         // Keep ordinary library runs unchanged; Gallery supplies its owned display explicitly.
         val activity = if (displayId == null) instrumentation.startActivitySync(intent) else
