@@ -115,6 +115,10 @@ class NativeDropdown<T>(
         title.visibility = GONE
     }
 
+    internal fun hideChoiceMark() {
+        arrow.view.visibility = GONE
+    }
+
     internal fun wrapValues(heights: DropdownOptionHeights? = null) {
         selected.wrapDropdownValue()
         optionHeights = heights
@@ -210,8 +214,9 @@ class NativeDropdown<T>(
         val innerMaximumHeight = if (unboundedHeight) {
             Int.MAX_VALUE
         } else (MeasureSpec.getSize(heightSpec) - dp(10) * 2).coerceAtLeast(0)
-        arrow.view.measure(exact(minOf(dp(24), innerWidth)), exact(minOf(dp(24), innerMaximumHeight)))
-        iconGap = minOf(dp(10), (innerWidth - arrow.view.measuredWidth).coerceAtLeast(0))
+        val markSize = if (arrow.view.visibility == GONE) 0 else dp(24)
+        arrow.view.measure(exact(minOf(markSize, innerWidth)), exact(minOf(markSize, innerMaximumHeight)))
+        iconGap = if (markSize == 0) 0 else minOf(dp(10), (innerWidth - arrow.view.measuredWidth).coerceAtLeast(0))
         fun heightLimit(limit: Int) = if (unboundedHeight) unspecified() else atMost(limit)
         val available = (innerWidth - arrow.view.measuredWidth - iconGap).coerceAtLeast(0)
         val leading = optionContent?.leading
@@ -258,7 +263,7 @@ class NativeDropdown<T>(
         child.layout(x, top, x + child.measuredWidth, top + child.measuredHeight)
     }
     private fun availableTextWidth(width: Int): Int =
-        (width - dp(14) * 2 - dp(10) - dp(24)).coerceAtLeast(0)
+        (width - dp(14) * 2 - (if (arrow.view.visibility == GONE) 0 else dp(10) + dp(24))).coerceAtLeast(0)
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
