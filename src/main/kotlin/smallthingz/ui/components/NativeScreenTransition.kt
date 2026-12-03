@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import kotlin.math.sqrt
 
 /**
  * Retained, snapshot-free route entry. Call after binding the new route's content/visibility.
@@ -42,16 +43,13 @@ open class NativeScreenTransition(private val target: View) : AutoCloseable {
                 if (!canAnimate()) { settle(); return }
                 val motion = ValueAnimator.ofFloat(0f, 1f)
                 animator = motion
-                target.alpha = 0f
-                target.translationY = 8f * target.resources.displayMetrics.density
-                motion.duration = 180L
-                motion.interpolator = DecelerateInterpolator()
+                applyEntryPose(target, 0f)
+                motion.duration = ENTRY_DURATION_MILLIS
+                motion.interpolator = entryCurve
                 motion.addUpdateListener {
                     if (animator !== motion) return@addUpdateListener
                     if (!canAnimate()) { cancel(); return@addUpdateListener }
-                    val progress = it.animatedValue as Float
-                    target.alpha = progress
-                    target.translationY = (1f - progress) * 8f * target.resources.displayMetrics.density
+                    applyEntryPose(target, it.animatedValue as Float)
                 }
                 motion.addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
@@ -84,5 +82,31 @@ open class NativeScreenTransition(private val target: View) : AutoCloseable {
         closed = true
         cancel()
         target.removeOnAttachStateChangeListener(attach)
+    }
+
+    companion object {
+        const val ENTRY_DURATION_MILLIS = 180L
+        private const val ENTRY_TRANSLATION_DP = 8f
+        private val entryCurve = DecelerateInterpolator()
+
+        /** Recovers the linear entry fraction from the currently presented alpha. */
+        fun entryFractionForAlpha(alpha: Float): Float {
+            require(alpha.isFinite()) { "Entry alpha must be finite" }
+            return 1f - sqrt(1f - alpha.coerceIn(0f, 1f))
+        }
+
+        /**
+         * Applies one pose on the ordinary entry curve without posting or starting an animation.
+         * The caller must own the target's motion and stop any competing entry before seeking.
+         */
+        fun seekEntry(target: View, fraction: Float) {
+            require(fraction.isFinite()) { "Entry fraction must be finite" }
+            applyEntryPose(target, entryCurve.getInterpolation(fraction.coerceIn(0f, 1f)))
+        }
+
+        private fun applyEntryPose(target: View, alpha: Float) {
+            target.alpha = alpha
+            target.translationY = (1f - alpha) * ENTRY_TRANSLATION_DP * target.resources.displayMetrics.density
+        }
     }
 }
