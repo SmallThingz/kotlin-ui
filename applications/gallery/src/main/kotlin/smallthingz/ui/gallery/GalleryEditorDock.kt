@@ -18,6 +18,7 @@ internal class GalleryEditorDock(
     private val minimumToolsHeight: () -> Int,
     private val retainToolBudget: () -> Boolean,
     private val selectionReady: () -> Boolean,
+    private val alignBodyToTop: () -> Boolean,
 ) : NativeSurface(context, NativeSurfaceStyle(fillColor = surfaceColor, cornerRadiusDp = 0f)) {
     private val notices = ScrollView(context).apply {
         isFillViewport = false
@@ -114,8 +115,8 @@ internal class GalleryEditorDock(
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        // Unspent height stays at the top of this painted surface. Notice, tool and
-        // command content stay together at the bottom at their own measured heights.
+        // The command rail stays at the bottom. Move notice and tools as one measured
+        // group when the current panel wants the start of its retained decision space.
         fun placeAbove(view: View, bottom: Int): Int {
             val left = (width - view.measuredWidth) / 2
             val top = bottom - if (view.visibility == GONE) 0 else view.measuredHeight
@@ -123,7 +124,10 @@ internal class GalleryEditorDock(
             return top
         }
         val commandsTop = placeAbove(commands, height)
-        val toolsTop = placeAbove(tools, commandsTop)
+        val bodyBottom = if (retainToolBudget() && alignBodyToTop() && tools.visibility != GONE)
+            minOf(commandsTop, notices.measuredHeight + tools.measuredHeight)
+        else commandsTop
+        val toolsTop = placeAbove(tools, bodyBottom)
         placeAbove(notices, toolsTop)
     }
 

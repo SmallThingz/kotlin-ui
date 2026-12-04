@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Rect
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.HorizontalScrollView
 import kotlin.math.roundToInt
@@ -19,9 +20,20 @@ data class GalleryEditorSaveLayout(
     val railWidthBudgetPx: Int?,
 )
 
+/** Resolve mixed physical and relative margins the same way as the native parent layout. */
+fun View.editorActionHorizontalMargins(): Int {
+    if (visibility == View.GONE) return 0
+    val margins = layoutParams as ViewGroup.MarginLayoutParams
+    margins.resolveLayoutDirection(layoutDirection)
+    return margins.leftMargin + margins.rightMargin
+}
+
 /** Keeps focus reveals synchronous while retaining native touch scrolling and accessibility. */
 class GalleryEditorActionRail(context: Context) : HorizontalScrollView(context) {
     companion object {
+        private fun targetWidth(density: Float) =
+            (GalleryDesign.appearance.toolbars.action.minimumTargetDp * density).roundToInt().coerceAtLeast(1)
+
         /**
          * Gallery's fixed-edge action policy. [contentWidthPx] excludes the parent's horizontal
          * padding. [fixedStartWidthPx] excludes margins; [gapsAndMarginsPx] charges every margin
@@ -29,9 +41,14 @@ class GalleryEditorActionRail(context: Context) : HorizontalScrollView(context) 
          *
          * Keep one complete native middle target before choosing full text, short text, then
          * the icon as a genuine width fallback. A budget below that target does not claim a
-         * physically fitting toolbar. Callers fit Compare against the ACTUAL measured rail,
+         * physically fitting toolbar. When the command spans are supplied, prefer to expose all
+         * fixed commands, or at least the history group, if using the Save icon makes that possible.
+         * [toolbarWidthPx] is the parent's bounded toolbar width before padding, including for
+         * AT_MOST. An unconstrained toolbar can use the full localized label.
+         * Callers fit Compare against the ACTUAL measured rail,
          * including under AT_MOST, rather than against [GalleryEditorSaveLayout.railWidthBudgetPx].
          */
+        @JvmOverloads
         fun idleSaveLayout(
             contentWidthPx: Int?,
             fixedStartWidthPx: Int,
@@ -39,22 +56,37 @@ class GalleryEditorActionRail(context: Context) : HorizontalScrollView(context) 
             fullLabelWidthPx: Int,
             shortLabelWidthPx: Int,
             density: Float,
+            historySpanPx: Int = targetWidth(density),
+            fixedCommandsSpanPx: Int = historySpanPx,
+            toolbarWidthPx: Int? = null,
+            fontScale: Float = 1f,
         ): GalleryEditorSaveLayout {
             require(contentWidthPx == null || contentWidthPx >= 0)
-            require(fixedStartWidthPx >= 0 && gapsAndMarginsPx >= 0)
+            require(fixedStartWidthPx >= 0)
             require(fullLabelWidthPx >= 0 && shortLabelWidthPx >= 0)
+            require(historySpanPx >= 0 && fixedCommandsSpanPx >= 0)
             require(density.isFinite() && density > 0f)
-            val target = (GalleryDesign.appearance.toolbars.action.minimumTargetDp * density)
-                .roundToInt().coerceAtLeast(1)
+            val target = targetWidth(density)
             val full = fullLabelWidthPx.coerceAtLeast(target)
             val short = shortLabelWidthPx.coerceAtLeast(target)
             val available = contentWidthPx?.let {
-                (it.toLong() - fixedStartWidthPx - gapsAndMarginsPx).coerceAtLeast(0L).toInt()
+                (it.toLong() - fixedStartWidthPx - gapsAndMarginsPx).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
             }
-            fun fits(width: Int) = available == null || width.toLong() + target <= available
+            fun fits(width: Int, rail: Int) = available == null || width.toLong() + rail <= available
+            // Prefer all fixed actions, then Tools through Redo. If even the icon cannot expose
+            // history, keep the prior compact policy and let the native rail scroll.
+            val rail = when {
+                fits(target, fixedCommandsSpanPx) -> fixedCommandsSpanPx
+                fits(target, historySpanPx) -> historySpanPx
+                else -> target
+            }
+            // In the narrow, enlarged editor use the Save copy glyph when the full action
+            // name would crowd the command group. Preserve the one-target compact fallback.
+            val preferIcon = toolbarWidthPx != null && toolbarWidthPx <= (320f * density).roundToInt() &&
+                fontScale >= 2f && rail > target
             val mode = when {
-                fits(full) -> GalleryEditorSaveLabelMode.Full
-                fits(short) -> GalleryEditorSaveLabelMode.Short
+                fits(full, rail) -> GalleryEditorSaveLabelMode.Full
+                !preferIcon && fits(short, rail) -> GalleryEditorSaveLabelMode.Short
                 else -> GalleryEditorSaveLabelMode.Icon
             }
             val width = when (mode) {
@@ -64,6 +96,35 @@ class GalleryEditorActionRail(context: Context) : HorizontalScrollView(context) 
             }
             return GalleryEditorSaveLayout(mode, width, available?.let { (it - width).coerceAtLeast(0) })
         }
+    }
+
+    /** Width needed to expose fixed-size actions through [last] at the logical start, in LTR or RTL. */
+    fun fixedCommandSpan(last: View): Int {
+        if (visibility == GONE) return 0
+        val row = getChildAt(0) as ViewGroup
+        var width = paddingLeft + paddingRight
+        if (row.visibility == GONE) return width
+        width += row.editorActionHorizontalMargins() + row.paddingLeft + row.paddingRight
+        val end = row.indexOfChild(last)
+        require(end >= 0)
+        var hasFixedAction = false
+        for (index in 0 until row.childCount) {
+            val action = row.getChildAt(index)
+            if (action.visibility == GONE) continue
+            if (index > end) {
+                if (!hasFixedAction) {
+                    // Only later actions remain. Keep one reachable native target.
+                    width += action.editorActionHorizontalMargins() + targetWidth(resources.displayMetrics.density)
+                } else if (isHorizontalFadingEdgeEnabled) width += horizontalFadingEdgeLength
+                break
+            }
+            val params = action.layoutParams as MarginLayoutParams
+            // These cells have exact native allocations before their first layout.
+            require(params.width >= 0)
+            width += action.editorActionHorizontalMargins() + params.width
+            hasFixedAction = true
+        }
+        return width.coerceAtLeast(0)
     }
 
     init {

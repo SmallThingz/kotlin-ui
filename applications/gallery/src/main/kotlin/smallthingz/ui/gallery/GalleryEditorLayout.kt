@@ -39,6 +39,9 @@ class GalleryEditorLayout(
     private var plan = GalleryEditorPlan(false, GalleryEditorBounds(0, 0, 0, 0), GalleryEditorBounds(0, 0, 0, 0))
     private var bottomDock: GalleryEditorDock? = null
 
+    /** Placement in retained dock space; read from the current panel after measurement. */
+    var alignDockBodyToTop: () -> Boolean = { false }
+
     /** Install while constructing the editor, before actions acquire input or focus ownership. */
     fun installBottomDock(notices: View, surfaceColor: Int, retainToolBudget: () -> Boolean, selectionReady: () -> Boolean) {
         check(parent == null && !isAttachedToWindow && bottomDock == null)
@@ -46,7 +49,7 @@ class GalleryEditorLayout(
         removeView(actions)
         removeView(controls)
         bottomDock = GalleryEditorDock(context, actions, controls, notices, surfaceColor, minimumControlsHeight,
-            retainToolBudget, selectionReady).also { addView(it) }
+            retainToolBudget, selectionReady, { alignDockBodyToTop() }).also { addView(it) }
     }
 
     private var previewReservation: Any? = null
