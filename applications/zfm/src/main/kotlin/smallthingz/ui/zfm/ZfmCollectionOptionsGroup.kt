@@ -47,12 +47,22 @@ class ZfmCollectionOptionsGroup(
     override fun focusSearch(direction: Int): View? {
         // Refresh eligibility after the first layout, including parked entry focus.
         prepareFocus?.invoke()
-        return super.focusSearch(direction)
+        return skipBackwardParking(this, direction, super.focusSearch(direction))
     }
 
     override fun focusSearch(focused: View?, direction: Int): View? {
         prepareFocus?.invoke()
-        return super.focusSearch(focused, direction)
+        return skipBackwardParking(focused, direction, super.focusSearch(focused, direction))
+    }
+
+    private fun skipBackwardParking(focused: View?, direction: Int, target: View?): View? {
+        if (!released && direction == FOCUS_BACKWARD && target === this &&
+            focused?.id == nextFocusForwardId && retainedRows.any { it === focused }) {
+            // Android inverts the entry link. Continue the dialog's ordinary search
+            // from the group without making the unpainted group take focus.
+            return super.focusSearch(this, direction).takeUnless { it === this }
+        }
+        return target
     }
 
     fun bindTheme(theme: ZfmTheme) {
