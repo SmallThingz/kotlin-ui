@@ -295,6 +295,25 @@ class ZfmHomeCategoryGrid @JvmOverloads constructor(
             columns = next
             children = childCount
         }
+        if (compactTiles) updateRowSpacing(next)
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    private fun updateRowSpacing(columns: Int) {
+        val indices = 0 until childCount
+        val visualOrder = if (bottomFirst) indices.reversed() else indices
+        val firstChild = visualOrder.firstOrNull { getChildAt(it).visibility != View.GONE } ?: return
+        val firstRow = firstChild / columns
+        val gap = (NativeScreenSpacing.CONTROL_GAP_DP * resources.displayMetrics.density).roundToInt()
+        for (index in indices) {
+            val child = getChildAt(index)
+            val params = child.layoutParams as LayoutParams
+            // GridLayout measures the shared row bounds, including this gap above the whole row.
+            val margin = if (index / columns == firstRow || child.visibility == View.GONE) 0 else gap
+            if (params.topMargin != margin) {
+                params.topMargin = margin
+                child.layoutParams = params
+            }
+        }
     }
 }

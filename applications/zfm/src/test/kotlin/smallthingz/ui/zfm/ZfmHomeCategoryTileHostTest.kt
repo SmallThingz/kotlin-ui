@@ -20,6 +20,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import smallthingz.ui.components.NativeChip
+import smallthingz.ui.components.NativeScreenSpacing
 import smallthingz.ui.components.applicationGrid
 import smallthingz.ui.reverb.ReverbDesign
 import java.util.Locale
@@ -29,7 +30,8 @@ import java.util.Locale
 @Config(application = Application::class, sdk = [35], qualifiers = "en-w360dp-h640dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ZfmHomeCategoryTileHostTest {
-    private val labels = listOf("Images", "Videos", "Audio", "Documents", "Archives", "APK", "Downloads", "Large files")
+    private val labels = listOf("Images", "Videos", "Audio", "Document files", "Archives", "APK",
+        "Files in Download", "Large files")
 
     private fun context(fontScale: Float = 1f, rtl: Boolean = false): Context {
         val base = RuntimeEnvironment.getApplication()
@@ -64,11 +66,20 @@ class ZfmHomeCategoryTileHostTest {
                 assertEquals(4, grid.columnCount)
                 assertEquals(2, tiles.map { it.top }.distinct().size)
                 assertTrue(grid.height < 4 * 56)
+                assertCompactRowSpacing(grid, tiles)
                 layout(grid, 160)
                 assertEquals(2, grid.columnCount)
+                assertCompactRowSpacing(grid, tiles)
                 layout(grid, 127)
                 assertEquals(1, grid.columnCount)
+                assertCompactRowSpacing(grid, tiles)
                 layout(grid, 360)
+                tiles.drop(4).forEach { it.visibility = View.GONE }
+                layout(grid, 360)
+                assertCompactRowSpacing(grid, tiles)
+                tiles.drop(4).forEach { it.visibility = View.VISIBLE }
+                layout(grid, 360)
+                assertCompactRowSpacing(grid, tiles)
                 tiles.forEachIndexed { index, tile -> assertSame(tile, grid.getChildAt(index)) }
                 assertEquals("Measurement must never activate a category", 0, callbacks)
                 assertTrue(tiles[0].performClick())
@@ -95,6 +106,7 @@ class ZfmHomeCategoryTileHostTest {
                 activity.setContentView(grid)
                 layout(grid, 360)
                 assertEquals(2, grid.columnCount)
+                assertCompactRowSpacing(grid, tiles)
                 activity.setContentView(arabic)
                 layout(arabic, 180)
                 assertEquals(2, arabic.layout.lineCount)
@@ -141,6 +153,7 @@ class ZfmHomeCategoryTileHostTest {
                     else assertTrue(tiles[1].left >= tiles[0].right)
                     if (bottomFirst) assertTrue(tiles[0].top >= tiles[4].bottom)
                     else assertTrue(tiles[4].top >= tiles[0].bottom)
+                    assertCompactRowSpacing(grid, tiles)
                     assertEquals("Reflow cannot select an action", 0, tiles.count { it.isSelected || it.isChecked })
                 } finally { tiles.forEach(NativeChip::close) }
             }
@@ -203,6 +216,19 @@ class ZfmHomeCategoryTileHostTest {
                 assertEquals(3, calls)
             } finally { tile.close() }
         }
+    }
+
+    private fun assertCompactRowSpacing(grid: ZfmHomeCategoryGrid, tiles: List<View>) {
+        val rows = tiles.chunked(grid.columnCount)
+            .map { row -> row.filter { it.visibility != View.GONE } }
+            .filter { it.isNotEmpty() }
+            .sortedBy { row -> row.minOf { it.top } }
+        assertEquals(grid.paddingTop, rows.first().minOf { it.top })
+        rows.zipWithNext().forEach { (upper, lower) ->
+            assertEquals(NativeScreenSpacing.CONTROL_GAP_DP,
+                lower.minOf { it.top } - upper.maxOf { it.bottom })
+        }
+        assertEquals(grid.height - grid.paddingBottom, rows.last().maxOf { it.bottom })
     }
 
     private fun withHost(block: (Activity) -> Unit) {
