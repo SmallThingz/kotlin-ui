@@ -37,6 +37,18 @@ class GalleryEditorLayout(
         }
     }
     private var plan = GalleryEditorPlan(false, GalleryEditorBounds(0, 0, 0, 0), GalleryEditorBounds(0, 0, 0, 0))
+    private var bottomDock: GalleryEditorDock? = null
+
+    /** Install while constructing the editor, before actions acquire input or focus ownership. */
+    fun installBottomDock(notices: View, surfaceColor: Int, retainToolBudget: () -> Boolean, selectionReady: () -> Boolean) {
+        check(parent == null && !isAttachedToWindow && bottomDock == null)
+        require(notices.parent == null)
+        removeView(actions)
+        removeView(controls)
+        bottomDock = GalleryEditorDock(context, actions, controls, notices, surfaceColor, minimumControlsHeight,
+            retainToolBudget, selectionReady).also { addView(it) }
+    }
+
     private var previewReservation: Any? = null
     private var previewBottom: Int? = null
     private var measuredPreview = plan.preview
@@ -90,6 +102,24 @@ class GalleryEditorLayout(
         val boundedHeight = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED
         val innerHeight = if (boundedHeight)
             (MeasureSpec.getSize(heightMeasureSpec) - verticalPadding).coerceAtLeast(0) else Int.MAX_VALUE
+        bottomDock?.let { dock ->
+            // Wide editors also use the full-width bottom surface. Keep the same tool and
+            // scroll instances and let the stacked measurement policy handle wrapping.
+            prepareControls(GalleryEditorArrangement.Stacked)
+            dock.measure(exact(innerWidth), MeasureSpec.makeMeasureSpec(if (boundedHeight) innerHeight else 0,
+                if (boundedHeight) MeasureSpec.AT_MOST else MeasureSpec.UNSPECIFIED))
+            val photoHeight = if (boundedHeight) (innerHeight - dock.measuredHeight).coerceAtLeast(0)
+                else previewMinimumPx(density)
+            measuredPreview = galleryEditorReservedPreview(GalleryEditorBounds(0, 0, innerWidth, photoHeight),
+                paddingTop, previewBottom)
+            drawnGeneration = -1L
+            measuredGeneration = reservationGeneration
+            previewBox.measure(exact(measuredPreview.width), exact(measuredPreview.height))
+            setMeasuredDimension(resolveSize(width, widthMeasureSpec),
+                resolveSize(maxOf(suggestedMinimumHeight, photoHeight + dock.measuredHeight + verticalPadding),
+                    heightMeasureSpec))
+            return
+        }
         actions.measure(exact(innerWidth), MeasureSpec.makeMeasureSpec(if (boundedHeight) innerHeight else 0,
             if (boundedHeight) MeasureSpec.AT_MOST else MeasureSpec.UNSPECIFIED))
         val actionHeight = if (actions.visibility == GONE) 0 else
@@ -132,6 +162,14 @@ class GalleryEditorLayout(
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        bottomDock?.let { dock ->
+            previewBox.layout(paddingLeft, paddingTop, paddingLeft + measuredPreview.width,
+                paddingTop + measuredPreview.height)
+            val bottom = height - paddingBottom
+            dock.layout(paddingLeft, bottom - dock.measuredHeight, paddingLeft + dock.measuredWidth, bottom)
+            appliedGeneration = measuredGeneration
+            return
+        }
         actions.layout(paddingLeft, paddingTop, paddingLeft + actions.measuredWidth, paddingTop + actions.measuredHeight)
         val bodyTop = paddingTop + actions.measuredHeight
         fun place(view: View, bounds: GalleryEditorBounds) {
