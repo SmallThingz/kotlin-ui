@@ -5,9 +5,12 @@ import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import android.text.Layout
+import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
+import smallthingz.ui.components.NativeForeground
 import smallthingz.ui.components.NativeSurface
+import smallthingz.ui.components.nativeActionSpinner
 import java.lang.ref.WeakReference
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -15,11 +18,12 @@ import kotlin.math.roundToInt
 /** Presentation only: the host owns thumbnail admission, invalidation and bitmap lifetime. */
 class ZfmFilePreview(
     context: Context,
-    theme: ZfmTheme,
+    private val theme: ZfmTheme,
     private val fallback: Drawable,
 ) : NativeSurface(context, theme.cardStyle()) {
     private val recipe = theme.fileGrid
     private val fallbackTint = ColorStateList.valueOf(theme.muted)
+    private var pendingIndicator: View? = null
     private var hasBitmap = false
     private var compact = false
     private var compactCaption: ZfmFilenameText? = null
@@ -67,6 +71,7 @@ class ZfmFilePreview(
 
     /** Paint changes never change the slot, listeners or ownership of the supplied raster. */
     fun bindBitmap(bitmap: Bitmap) {
+        clearPending()
         hasBitmap = true
         image.imageTintList = null
         fitBitmapToPresentation()
@@ -83,7 +88,24 @@ class ZfmFilePreview(
         }
     }
 
+    /** Show progress for an active request when the host has no raster to keep displaying. */
+    fun showPending() {
+        if (hasBitmap || pendingIndicator != null) return
+        val indicator = nativeActionSpinner(context, theme.accent).apply {
+            NativeForeground.bindProgress(this, theme.palette)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            isClickable = false
+            isFocusable = false
+        }
+        image.visibility = View.INVISIBLE
+        image.setImageDrawable(null)
+        pendingIndicator = indicator
+        val side = dp(24)
+        addView(indicator, LayoutParams(side, side, Gravity.CENTER))
+    }
+
     fun showFallback() {
+        clearPending()
         hasBitmap = false
         image.imageTintList = fallbackTint
         image.scaleType = ImageView.ScaleType.FIT_CENTER
@@ -91,11 +113,18 @@ class ZfmFilePreview(
         fitFallback(measuredWidth, measuredHeight)
     }
 
+    private fun clearPending() {
+        val indicator = pendingIndicator ?: return
+        removeView(indicator)
+        pendingIndicator = null
+        image.visibility = View.VISIBLE
+    }
+
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
     private val minimumFallbackSidePx get() = dp(32)
 
     private fun fitFallback(width: Int, height: Int) {
-        if (hasBitmap) return
+        if (hasBitmap || pendingIndicator != null) return
         val side = min(width, height).coerceAtLeast(0)
         val glyph = (side * 0.4f).roundToInt().coerceIn(minimumFallbackSidePx, dp(72)).coerceAtMost(side)
         val horizontal = (width - glyph).coerceAtLeast(0) / 2
