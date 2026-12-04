@@ -79,7 +79,7 @@ class EmailStorageChart(context: Context) : View(context) {
         val colors = palette ?: return
         if (bounds.isEmpty) return
         if (ends.isEmpty()) {
-            paint.color = colors.outlineVariant
+            paint.color = colors.outline
             canvas.drawOval(bounds, paint)
         } else {
             drawSegments(canvas, colors)
