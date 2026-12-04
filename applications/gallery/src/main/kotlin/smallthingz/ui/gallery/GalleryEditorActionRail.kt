@@ -71,7 +71,8 @@ class GalleryEditorActionRail(context: Context) : HorizontalScrollView(context) 
         // Native focus navigation still chooses the target and reveals its full bounds.
         isSmoothScrollingEnabled = false
         isHorizontalScrollBarEnabled = true
-        isScrollbarFadingEnabled = false
+        // Keep the overflow cue transient without changing the inset or action geometry.
+        isScrollbarFadingEnabled = true
         scrollBarStyle = SCROLLBARS_INSIDE_INSET
         isHorizontalFadingEdgeEnabled = true
         setFadingEdgeLength((12f * resources.displayMetrics.density).roundToInt())
