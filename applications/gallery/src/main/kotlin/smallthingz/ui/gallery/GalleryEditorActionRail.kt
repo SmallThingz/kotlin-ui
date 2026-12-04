@@ -8,8 +8,64 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.HorizontalScrollView
 import kotlin.math.roundToInt
 
+
+/** Presentation selected from measured localized text; never shrink text to keep the rail unscrolled. */
+enum class GalleryEditorSaveLabelMode { Full, Short, Icon }
+
+data class GalleryEditorSaveLayout(
+    val labelMode: GalleryEditorSaveLabelMode,
+    val saveWidthPx: Int,
+    /** Available rail budget, not its measured width; null means an unbounded parent. */
+    val railWidthBudgetPx: Int?,
+)
+
 /** Keeps focus reveals synchronous while retaining native touch scrolling and accessibility. */
 class GalleryEditorActionRail(context: Context) : HorizontalScrollView(context) {
+    companion object {
+        /**
+         * Gallery's fixed-edge action policy. [contentWidthPx] excludes the parent's horizontal
+         * padding. [fixedStartWidthPx] excludes margins; [gapsAndMarginsPx] charges every margin
+         * and the rail-to-Save gap exactly once. Label widths include native button padding.
+         *
+         * Keep one complete native middle target before choosing full text, short text, then
+         * the icon as a genuine width fallback. A budget below that target does not claim a
+         * physically fitting toolbar. Callers fit Compare against the ACTUAL measured rail,
+         * including under AT_MOST, rather than against [GalleryEditorSaveLayout.railWidthBudgetPx].
+         */
+        fun idleSaveLayout(
+            contentWidthPx: Int?,
+            fixedStartWidthPx: Int,
+            gapsAndMarginsPx: Int,
+            fullLabelWidthPx: Int,
+            shortLabelWidthPx: Int,
+            density: Float,
+        ): GalleryEditorSaveLayout {
+            require(contentWidthPx == null || contentWidthPx >= 0)
+            require(fixedStartWidthPx >= 0 && gapsAndMarginsPx >= 0)
+            require(fullLabelWidthPx >= 0 && shortLabelWidthPx >= 0)
+            require(density.isFinite() && density > 0f)
+            val target = (GalleryDesign.appearance.toolbars.action.minimumTargetDp * density)
+                .roundToInt().coerceAtLeast(1)
+            val full = fullLabelWidthPx.coerceAtLeast(target)
+            val short = shortLabelWidthPx.coerceAtLeast(target)
+            val available = contentWidthPx?.let {
+                (it.toLong() - fixedStartWidthPx - gapsAndMarginsPx).coerceAtLeast(0L).toInt()
+            }
+            fun fits(width: Int) = available == null || width.toLong() + target <= available
+            val mode = when {
+                fits(full) -> GalleryEditorSaveLabelMode.Full
+                fits(short) -> GalleryEditorSaveLabelMode.Short
+                else -> GalleryEditorSaveLabelMode.Icon
+            }
+            val width = when (mode) {
+                GalleryEditorSaveLabelMode.Full -> full
+                GalleryEditorSaveLabelMode.Short -> short
+                GalleryEditorSaveLabelMode.Icon -> target
+            }
+            return GalleryEditorSaveLayout(mode, width, available?.let { (it - width).coerceAtLeast(0) })
+        }
+    }
+
     init {
         // A size-change focus scroll must not outlive a later immediate action reveal.
         // Native focus navigation still chooses the target and reveals its full bounds.
