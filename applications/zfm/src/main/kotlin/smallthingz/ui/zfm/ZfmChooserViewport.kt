@@ -100,6 +100,7 @@ class ZfmChooserViewport(
     private data class Pending(
         val ticket: ZfmChooserPlacementGate.Ticket,
         val anchor: ZfmChooserAnchor,
+        val fullyVisibleFocusView: View?,
         val scrollPositions: List<ScrollPosition>,
     )
     private var pending: Pending? = null
@@ -130,7 +131,8 @@ class ZfmChooserViewport(
      * A visible, enabled root with keyboard focus leads that snapshot. When keyboard focus is
      * outside the chooser or absent, a directly accessibility-focused root can lead instead.
      * The other visible roots retain their reading-edge order for fallback.
-     * A surviving anchor keeps its offset while any part is visible in the committed viewport.
+     * A fully visible focus owner stays fully visible when it still fits. Other anchors keep
+     * their offset while any part is visible in the committed viewport.
      * Direction changes preserve a surviving visible key; they never request a second initial edge.
      */
     fun publish(items: List<ZfmChooserRoot>, bottomFirst: Boolean = this.bottomFirst): Boolean {
@@ -149,20 +151,15 @@ class ZfmChooserViewport(
         val ticket = gate.ticket()
         if (pending == null && committed && !publicationNeedsLayout && ticket != null &&
             ownsWindow() && hasWindowFocus() && idle()) {
+            val owner = eligibleFocusOwner()
             val anchor = ZfmChooserAnchors.capture(
                 bounds(), scrollY, height, this.bottomFirst,
                 clipTop = if (clipToPadding) paddingTop else 0,
                 clipBottom = if (clipToPadding) paddingBottom else 0,
+                focusedKey = owner?.key,
             )
-            // Do not let an unowned reading-edge anchor hide an already visible focus owner.
-            // Keep its original offset and the other candidates for ordinary removal fallback.
-            val owner = if (hasFocus()) focusedRoot() else roots.items.firstOrNull { it.view.isAccessibilityFocused }
-            val focusedKey = owner?.takeIf { it.view.isShown && it.view.isEnabled }?.key
-            val focusedAnchor = anchor.visible.firstOrNull { it.key == focusedKey }
-            val preferred = if (focusedAnchor == null) anchor else anchor.copy(
-                visible = listOf(focusedAnchor) + anchor.visible.filterNot { it.key == focusedKey },
-            )
-            pending = Pending(ticket, preferred, scrollPositions())
+            val fullyVisibleFocusView = if (anchor.fullyVisibleFocusKey != null) owner?.view else null
+            pending = Pending(ticket, anchor, fullyVisibleFocusView, scrollPositions())
         }
         this.bottomFirst = bottomFirst
         publicationNeedsLayout = true
@@ -172,6 +169,11 @@ class ZfmChooserViewport(
 
     fun focusedRoot(): ZfmChooserRoot? = roots.items.firstOrNull { it.view.hasFocus() }
     fun rootView(key: String): View? = roots.items.firstOrNull { it.key == key }?.view
+
+    private fun eligibleFocusOwner(): ZfmChooserRoot? {
+        val owner = if (hasFocus()) focusedRoot() else roots.items.firstOrNull { it.view.isAccessibilityFocused }
+        return owner?.takeIf { it.view.isShown && it.view.isEnabled }
+    }
 
     private fun releaseDefaultRoot() {
         val owned = ownedDefaultRoot ?: return
@@ -256,6 +258,9 @@ class ZfmChooserViewport(
                     restore.anchor, bounds(), maximum, height,
                     clipTop = if (clipToPadding) paddingTop else 0,
                     clipBottom = if (clipToPadding) paddingBottom else 0,
+                    currentFocusKey = restore.fullyVisibleFocusView?.let { captured ->
+                        eligibleFocusOwner()?.takeIf { it.view === captured }?.key
+                    },
                 )
             else -> return // Platform layout already clamps when no surviving request is admissible.
         }
