@@ -7,7 +7,7 @@ import android.view.ViewGroup
 import kotlin.math.roundToInt
 
 /** Keeps action views in place while fitting complete targets onto successive lines. */
-class GalleryActionRow(
+open class GalleryActionRow(
     context: Context,
     val gapDp: Float = 8f,
     private val verticalGapDp: Float = gapDp,

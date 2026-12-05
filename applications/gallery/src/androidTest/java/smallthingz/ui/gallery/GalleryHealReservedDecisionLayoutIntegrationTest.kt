@@ -1,6 +1,7 @@
 package smallthingz.ui.gallery
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.SystemClock
@@ -22,6 +23,10 @@ import org.junit.runner.RunWith
 import java.util.Locale
 import kotlin.math.roundToInt
 import smallthingz.ui.components.NativeChip
+import smallthingz.ui.components.NativeChoice
+import smallthingz.ui.components.NativeSegmentedChoice
+import smallthingz.ui.components.NativeMenuAccessibilityTestActivity
+import smallthingz.ui.components.withRetiringTestActivity
 import smallthingz.ui.components.NativeColorScheme
 
 /** Real Android layout and scroll transforms with post-layout placement.
@@ -591,6 +596,217 @@ class GalleryHealReservedDecisionLayoutIntegrationTest {
             } finally { f.panel.clearFocus(); f.scroll.removeAllViews() }
         }
 
+    @Test fun comparisonPairFitsTheDecisionSlotWithoutMovingDiscardOrApply() = onMain {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        for (font in listOf(1f, 2f)) for (rtl in listOf(false, true)) {
+            val context = ContextThemeWrapper(target, android.R.style.Theme_Material_NoActionBar).apply {
+                applyOverrideConfiguration(Configuration(target.resources.configuration).apply {
+                    fontScale = font
+                    setLayoutDirection(if (rtl) Locale.forLanguageTag("ar") else Locale.US)
+                })
+            }
+            val old = Fixture(context, rtl, wrappedComparison = true)
+            val f = Fixture(context, rtl, wrappedComparison = true, pairedComparison = true)
+            val row = checkNotNull(f.adaptive)
+            val choices = checkNotNull(f.choices)
+            val options = listOf(NativeChoice("before", "Before"), NativeChoice("after", "After"))
+            val modes = mutableListOf<Boolean>()
+            row.onModeChanged = { modes += row.showingChoices }
+            fun place(dock: Boolean, anchor: Boolean) {
+                for (fixture in listOf(old, f)) {
+                    fixture.group.wrapToContent = dock
+                    fixture.ready(anchor)
+                }
+                assertEquals(old.group.measuredHeight, f.group.measuredHeight)
+                assertEquals(old.bounds(old.discard), f.bounds(f.discard))
+                assertEquals(old.bounds(old.apply), f.bounds(f.apply))
+            }
+            try {
+                choices.bind(options, "after")
+                for (fixture in listOf(old, f)) {
+                    fixture.width = fixture.dp(640)
+                    fixture.discard.text = "Discard"
+                    fixture.panel.reservation = fixture.dp(440)
+                    fixture.apply.isEnabled = false
+                }
+                place(dock = false, anchor = false)
+                assertTrue(row.showingChoices)
+                for (fixture in listOf(old, f)) fixture.apply.isEnabled = true
+                place(dock = false, anchor = true)
+                place(dock = true, anchor = false)
+                val bounds = options.map {
+                    val chip = checkNotNull(choices.choiceView(it.id))
+                    assertTrue(chip.width >= f.dp(48) && chip.height >= f.dp(48))
+                    assertEquals(1, chip.layout.lineCount)
+                    assertEquals(0, chip.layout.getEllipsisCount(0))
+                    assertEquals(it.label.length, chip.layout.getLineEnd(0))
+                    f.bounds(chip)
+                }
+                assertEquals(bounds[0].centerY(), bounds[1].centerY())
+                assertEquals(rtl, bounds[0].left > bounds[1].left)
+                assertFalse(Rect.intersects(bounds[0], bounds[1]))
+                for (b in bounds) {
+                    assertTrue(f.bounds(f.group).contains(b))
+                    assertFalse(Rect.intersects(b, f.bounds(f.discard)))
+                    assertFalse(Rect.intersects(b, f.bounds(f.apply)))
+                }
+                choices.bind(options, "before")
+                place(dock = true, anchor = false)
+                assertEquals(listOf(true), modes)
+
+                // This exact width fits the pair above the decisions, but is one pixel
+                // short beside them. Exercise both placement policies in the same fixture.
+                val occupied = if (rtl) f.bounds(f.discard).right - f.bounds(f.group).left
+                    else f.bounds(f.group).right - f.bounds(f.discard).left
+                val threshold = f.width - f.group.width + occupied + f.dp(8) + choices.width
+                for (fixture in listOf(old, f)) {
+                    fixture.width = threshold - 1
+                    fixture.apply.isEnabled = false
+                }
+                assertFalse(f.group.reserveInlineComparisonWidth)
+                place(dock = false, anchor = false)
+                assertTrue(row.showingChoices)
+                assertTrue(f.bounds(choices).bottom <= f.bounds(f.decisions).top)
+                val stackedDiscard = f.bounds(f.discard)
+                val stackedApply = f.bounds(f.apply)
+                for (fixture in listOf(old, f)) fixture.apply.isEnabled = true
+                place(dock = false, anchor = false)
+                assertEquals(listOf(true), modes)
+                assertEquals(stackedDiscard, f.bounds(f.discard))
+                assertEquals(stackedApply, f.bounds(f.apply))
+
+                // A retained portrait panel and a compact Clone dock both reserve the ready
+                // width during Preparing. Neither enabling Apply nor placing the row swaps it.
+                f.group.reserveInlineComparisonWidth = true
+                for (fixture in listOf(old, f)) fixture.apply.isEnabled = false
+                place(dock = false, anchor = false)
+                assertFalse(row.showingChoices)
+                assertEquals(stackedDiscard, f.bounds(f.discard))
+                assertEquals(stackedApply, f.bounds(f.apply))
+                for (fixture in listOf(old, f)) fixture.apply.isEnabled = true
+                place(dock = false, anchor = true)
+                assertEquals(f.bounds(f.discard).exactCenterY(), f.bounds(f.before).exactCenterY(), 1f)
+                place(dock = true, anchor = false)
+                assertEquals(f.decisions.measuredHeight, f.group.measuredHeight)
+                assertEquals(listOf(true, false), modes)
+
+                f.group.reserveInlineComparisonWidth = false
+                place(dock = false, anchor = false)
+                assertTrue(row.showingChoices)
+                assertEquals(stackedDiscard, f.bounds(f.discard))
+                assertEquals(stackedApply, f.bounds(f.apply))
+                for (fixture in listOf(old, f)) fixture.width = threshold
+                f.group.reserveInlineComparisonWidth = true
+                place(dock = true, anchor = false)
+                assertTrue(row.showingChoices)
+
+                val translated = listOf(NativeChoice("before", "Avant la réparation localisée"),
+                    NativeChoice("after", "Après la réparation localisée"))
+                choices.bind(translated, "after")
+                f.width = f.dp(240); old.width = f.width
+                place(dock = false, anchor = false)
+                assertFalse(row.showingChoices)
+                place(dock = false, anchor = true)
+                place(dock = true, anchor = false)
+                assertEquals(old.bounds(old.before), f.bounds(f.before))
+                assertEquals(listOf(true, false, true, false), modes)
+                for (fixture in listOf(old, f)) {
+                    fixture.group.getChildAt(0).visibility = View.GONE
+                    fixture.apply.visibility = View.INVISIBLE
+                    fixture.discard.text = "Cancel"
+                }
+                place(dock = false, anchor = false)
+            } finally {
+                choices.close()
+                (f.before as NativeChip).close()
+                (old.before as NativeChip).close()
+            }
+        }
+    }
+
+    @Test fun onePixelModeChangeTransfersOnlyComparisonFocusAndRejectsHiddenClicks() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = instrumentation.startActivitySync(Intent(instrumentation.context,
+            NativeMenuAccessibilityTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        var root: FrameLayout? = null
+        val palette = NativeColorScheme.fallback(false).pageControls
+        withRetiringTestActivity(activity, root = { root }) {
+            val deadline = SystemClock.uptimeMillis() + 5000
+            var focused = false
+            while (!focused && SystemClock.uptimeMillis() < deadline) {
+                onMain { focused = activity.window.decorView.hasWindowFocus() }
+                if (!focused) SystemClock.sleep(16)
+            }
+            assertTrue("Owned comparison window focused", focused)
+            onMain {
+                val style = GalleryHealControlsStyle.comparisonChoice
+                val choices = NativeSegmentedChoice(activity, palette, style, singleRow = true)
+                val compact = NativeChip(activity, palette, style)
+                try {
+                    val options = listOf(NativeChoice("before", "Before repair"), NativeChoice("after", "After"))
+                    choices.bind(options, "after")
+                    compact.bind("Compare", false)
+                    val before = checkNotNull(choices.choiceView("before"))
+                    val after = checkNotNull(choices.choiceView("after"))
+                    var pairClicks = 0
+                    var compactClicks = 0
+                    choices.onSelectionRequest = { pairClicks++; true }
+                    compact.onActivationRequest = { compactClicks++; true }
+                    val row = GalleryHealComparisonRow(activity, choices, compact)
+                    val sibling = Button(activity).apply { isFocusableInTouchMode = true }
+                    val host = FrameLayout(activity).apply {
+                        addView(row, FrameLayout.LayoutParams(-1, -2))
+                        addView(sibling, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM))
+                    }
+                    root = host
+                    activity.setContentView(host)
+                    val decor = activity.window.decorView
+                    host.measure(View.MeasureSpec.makeMeasureSpec(decor.width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(decor.height, View.MeasureSpec.EXACTLY))
+                    host.layout(0, 0, host.measuredWidth, host.measuredHeight)
+                    for (chip in listOf(compact, before, after)) chip.isFocusableInTouchMode = true
+                    fun place(width: Int) {
+                        row.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.UNSPECIFIED)
+                        row.layout(0, 0, width, row.measuredHeight)
+                    }
+                    place((600 * activity.resources.displayMetrics.density).roundToInt())
+                    assertTrue(row.showingChoices)
+                    val fit = choices.width
+                    assertTrue(after.requestFocus())
+                    assertTrue(after.performClick())
+                    after.isPressed = true
+                    place(fit - 1)
+                    assertFalse(row.showingChoices)
+                    assertSame(compact, row.findFocus())
+                    assertFalse(after.isPressed)
+                    assertFalse(after.performClick())
+                    assertEquals(1, pairClicks)
+                    assertTrue(compact.performClick())
+                    place(fit)
+                    assertTrue(row.showingChoices)
+                    assertSame(after, row.findFocus())
+                    assertFalse(compact.performClick())
+                    assertEquals(1, compactClicks)
+                    // The longer label must fit at selected weight in the same two cells.
+                    choices.bind(options, "before")
+                    place(fit)
+                    assertTrue(row.showingChoices)
+                    assertEquals(1, before.layout.lineCount)
+                    assertEquals(0, before.layout.getEllipsisCount(0))
+                    assertTrue(before.layout.getLineWidth(0) <= before.width - before.compoundPaddingLeft - before.compoundPaddingRight)
+                    assertTrue(sibling.requestFocus())
+                    place(fit - 1); place(fit)
+                    assertSame(sibling, activity.window.decorView.findFocus())
+                    assertEquals("before", choices.selectedId)
+                } finally {
+                    choices.close()
+                    compact.close()
+                }
+            }
+        }
+    }
+
     private fun onMain(block: () -> Unit) {
         var result: Result<Unit>? = null
         InstrumentationRegistry.getInstrumentation().runOnMainSync { result = runCatching(block) }
@@ -608,7 +824,7 @@ class GalleryHealReservedDecisionLayoutIntegrationTest {
     }
 
     private class Fixture(val context: Context, rtl: Boolean, trailingHeightDp: Int = 600,
-        wrappedComparison: Boolean = false) {
+        wrappedComparison: Boolean = false, pairedComparison: Boolean = false) {
         fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
         val actionGap get() = (GalleryDesign.appearance.modals.sheet.actionsGapDp *
             context.resources.displayMetrics.density).roundToInt().coerceAtLeast(0)
@@ -631,7 +847,11 @@ class GalleryHealReservedDecisionLayoutIntegrationTest {
         val apply = button("Apply")
         val details = button("Details").apply { visibility = View.GONE }
         val decisions = GalleryHealDecisionRow(context, discard, apply)
-        val group = GalleryHealDecisionGroup(context, if (wrappedComparison)
+        val choices = if (pairedComparison) NativeSegmentedChoice(context,
+            NativeColorScheme.fallback(false).pageControls, GalleryHealControlsStyle.preparationPairChoice,
+            singleRow = true, activateOnFocusNavigation = false) else null
+        val adaptive = choices?.let { GalleryHealComparisonRow(context, it, before as NativeChip) }
+        val group = GalleryHealDecisionGroup(context, adaptive ?: if (wrappedComparison)
             GalleryActionRow(context, gapDp = 8f, verticalGapDp = 4f, alignEnd = true).apply { addView(before) }
             else before, decisions)
         val guidance = TextView(context).apply {
