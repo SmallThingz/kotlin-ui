@@ -18,55 +18,60 @@ internal class ZfmHomeTraversal(private val boundary: ViewGroup) {
         return current === boundary && (!requireVisible || boundary.isShown)
     }
 
+    private fun View.applyLinks(forward: Int, before: Int, after: Int) {
+        if (nextFocusForwardId != forward) nextFocusForwardId = forward
+        if (accessibilityTraversalBefore != before) accessibilityTraversalBefore = before
+        if (accessibilityTraversalAfter != after) accessibilityTraversalAfter = after
+    }
+
     fun bind(declared: List<View>) {
-        require(declared.distinct().size == declared.size) { "Home logical nodes must be unique" }
-        val attached = declared.filter { descendant(it, requireVisible = false) }
-        val current = attached.filter { descendant(it, requireVisible = true) }
-        // Restore before rebuilding, including sources that became hidden, disabled or retired.
-        // Otherwise an old inverse nextFocusForward link can compete with the current predecessor.
-        for ((view, links) in originals) {
-            view.nextFocusForwardId = links.forward
-            view.accessibilityTraversalBefore = links.before
-            view.accessibilityTraversalAfter = links.after
-        }
-        val previous = originals.keys.toList()
-        for (view in attached) {
+        val attached = IdentityHashMap<View, Boolean>(declared.size)
+        for (view in declared) require(attached.put(view, false) == null) { "Home logical nodes must be unique" }
+
+        val visible = ArrayList<View>(declared.size)
+        for (view in declared) {
+            if (!descendant(view, requireVisible = false)) {
+                attached.remove(view)
+                continue
+            }
             if (view.id == View.NO_ID) view.id = View.generateViewId()
-            if (!originals.containsKey(view)) originals[view] = Links(view.nextFocusForwardId,
-                view.accessibilityTraversalBefore, view.accessibilityTraversalAfter)
+            originals.getOrPut(view) { Links(view.nextFocusForwardId,
+                view.accessibilityTraversalBefore, view.accessibilityTraversalAfter) }
+            if (descendant(view, requireVisible = true)) {
+                attached[view] = true
+                visible.add(view)
+            }
         }
-        val ownedIds = (previous + attached).map { it.id }.toSet()
+        // Include retiring IDs until every endpoint has been resolved.
+        val ownedIds = originals.keys.mapTo(HashSet()) { it.id }
         fun outward(id: Int) = if (id in ownedIds) View.NO_ID else id
-        val keyboard = current.filter { it.isEnabled && it.isFocusable }
-        for (view in previous + attached) {
-            if (view !in keyboard) view.nextFocusForwardId =
-                if (view in attached) View.NO_ID else outward(originals.getValue(view).forward)
-        }
-        keyboard.forEachIndexed { index, view ->
-            view.nextFocusForwardId = keyboard.getOrNull(index + 1)?.id
-                ?: outward(originals.getValue(view).forward)
-        }
-        // Disabled actions remain semantic nodes. Only visibility/retirement removes them
-        // from this order; keyboard eligibility must not hide their accessible explanation.
-        current.forEachIndexed { index, view ->
+
+        var nextKeyboard: View? = null
+        for (i in visible.indices.reversed()) {
+            val view = visible[i]
             val links = originals.getValue(view)
-            view.accessibilityTraversalBefore = current.getOrNull(index + 1)?.id ?: outward(links.before)
-            view.accessibilityTraversalAfter = current.getOrNull(index - 1)?.id ?: outward(links.after)
+            val eligible = view.isEnabled && view.isFocusable
+            view.applyLinks(if (eligible) nextKeyboard?.id ?: outward(links.forward) else View.NO_ID,
+                visible.getOrNull(i + 1)?.id ?: outward(links.before),
+                visible.getOrNull(i - 1)?.id ?: outward(links.after))
+            if (eligible) nextKeyboard = view
         }
-        for (view in previous) if (view !in attached) {
-            val links = originals.getValue(view)
-            view.accessibilityTraversalBefore = outward(links.before)
-            view.accessibilityTraversalAfter = outward(links.after)
-            originals.remove(view)
+        val entries = originals.entries.iterator()
+        while (entries.hasNext()) {
+            val (view, links) = entries.next()
+            when (attached[view]) {
+                true -> Unit
+                false -> view.applyLinks(View.NO_ID, links.before, links.after)
+                null -> {
+                    view.applyLinks(outward(links.forward), outward(links.before), outward(links.after))
+                    entries.remove()
+                }
+            }
         }
     }
 
     fun clear() {
-        originals.forEach { (view, links) ->
-            view.nextFocusForwardId = links.forward
-            view.accessibilityTraversalBefore = links.before
-            view.accessibilityTraversalAfter = links.after
-        }
+        originals.forEach { (view, links) -> view.applyLinks(links.forward, links.before, links.after) }
         originals.clear()
     }
 }
