@@ -9,6 +9,7 @@ import smallthingz.ui.components.NativeTabBar
 import smallthingz.ui.components.NativeTextRole
 import smallthingz.ui.controls.ControlPalette
 import smallthingz.ui.text.NativeTypographyRole
+import kotlin.math.roundToInt
 
 /** Two primary destinations inside Gallery's single top chrome; Search is a separate action. */
 class GalleryLibraryTabs(
@@ -18,6 +19,9 @@ class GalleryLibraryTabs(
     selectedId: String,
     onSelectionRequest: (String) -> Boolean,
 ) : FrameLayout(context), AutoCloseable {
+    internal val minimumRowWidth: Int
+        get() = 2 * (48f * resources.displayMetrics.density).roundToInt()
+
     private val tabs = NativeTabBar(context, palette, NativeChoiceStyle(
         minHeightDp = 48f,
         horizontalPaddingDp = 4f,
