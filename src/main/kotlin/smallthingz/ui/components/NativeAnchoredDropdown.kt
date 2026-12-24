@@ -411,6 +411,7 @@ class NativeAnchoredDropdown private constructor(
                 if (!disposed && rows[index] === source && (selectionPolicy == DropdownSelectionPolicy.PROGRESSIVE ||
                         source.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_YES)) collapse(index)
             }.apply {
+                setLeadingIcon((anchor as? NativeDropdown<*>)?.leadingResource ?: 0)
                 optionAccessibilityLabel = label
                 isSelected = index == selectedPosition
                 repeat(childCount) { getChildAt(it).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }

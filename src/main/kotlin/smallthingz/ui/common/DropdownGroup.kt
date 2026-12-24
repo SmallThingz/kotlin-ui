@@ -188,6 +188,13 @@ class DropdownField<T> internal constructor(
         bind(initial)
     }
 
+    /** Optional decorative drawable, mirrored in the expanded rows. Zero removes it. */
+    fun setLeadingIcon(@androidx.annotation.DrawableRes resource: Int) {
+        if (closed || native.leadingResource == resource) return
+        group.retire(this)
+        native.setLeadingIcon(resource)
+    }
+
     fun bind(next: DropdownContent<T>, onSelected: ((T) -> Unit)? = null) {
         if (closed) return
         content = next

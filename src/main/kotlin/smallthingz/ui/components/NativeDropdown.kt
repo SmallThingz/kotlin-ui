@@ -66,6 +66,24 @@ class NativeDropdown<T>(
     private var textGap = 0
     private var textWidth = 0
     private var iconGap = 0
+    private var leading: NativeDecorativeIconView? = null
+    internal var leadingResource = 0
+        private set
+
+    internal fun setLeadingIcon(resource: Int) {
+        if (closed || resource == leadingResource) return
+        val next = if (resource == 0) null else NativeDecorativeIconView(context,
+            requireNotNull(context.getDrawable(resource)).mutate(), 0)
+        leading?.let { removeView(it) }
+        leadingResource = resource
+        leading = next
+        next?.let { addView(it) }
+        publishColors()
+    }
+
+    // Drop decoration first if the field becomes too narrow for a readable value.
+    private fun leadingSpace(width: Int) = if (leading != null && width >= dp(144)) dp(34) else 0
+
     private var optionHeights: DropdownOptionHeights? = null
     private var choiceLabel = false
     private var closed = false
@@ -156,6 +174,7 @@ class NativeDropdown<T>(
         val colors = colorMotion ?: return
         fill.color = colors.color(0)
         val muted = foregroundColor(colors, fill.color, colors.color(1))
+        leading?.setColorImmediately(muted)
         title.setTextColor(muted)
         selected.setTextColor(foregroundColor(colors, fill.color, colors.color(2)))
         arrow.setTint(if (choiceLabel) colors.color(2) else muted)
@@ -179,7 +198,9 @@ class NativeDropdown<T>(
         } else (MeasureSpec.getSize(heightSpec) - dp(10) * 2).coerceAtLeast(0)
         arrow.view.measure(exact(minOf(dp(24), innerWidth)), exact(minOf(dp(24), innerMaximumHeight)))
         iconGap = minOf(dp(10), (innerWidth - arrow.view.measuredWidth).coerceAtLeast(0))
-        textWidth = (innerWidth - arrow.view.measuredWidth - iconGap).coerceAtLeast(0)
+        val leadingSize = if (leadingSpace(width) == 0) 0 else minOf(dp(24), innerMaximumHeight)
+        leading?.measure(exact(leadingSize), exact(leadingSize))
+        textWidth = availableTextWidth(width)
         fun heightLimit(limit: Int) = if (unboundedHeight) unspecified() else atMost(limit)
         val titleHeight = if (choiceLabel) 0 else {
             title.measure(atMost(textWidth), heightLimit(innerMaximumHeight))
@@ -198,9 +219,11 @@ class NativeDropdown<T>(
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val rowHeight = (height - dp(10) * 2).coerceAtLeast(0)
         val textY = dp(10) + ((rowHeight - textHeight) / 2f).roundToInt()
-        if (!choiceLabel) placeStart(title, dp(14), textY)
-        placeStart(selected, dp(14), textY + textHeight - selected.measuredHeight)
-        placeStart(arrow.view, dp(14) + textWidth + iconGap,
+        val start = dp(14) + leadingSpace(width)
+        leading?.let { placeStart(it, dp(14), (height - it.measuredHeight) / 2) }
+        if (!choiceLabel) placeStart(title, start, textY)
+        placeStart(selected, start, textY + textHeight - selected.measuredHeight)
+        placeStart(arrow.view, start + textWidth + iconGap,
             dp(10) + ((rowHeight - arrow.view.measuredHeight) / 2f).roundToInt())
         layoutRowIndication()
     }
@@ -210,7 +233,7 @@ class NativeDropdown<T>(
         child.layout(x, top, x + child.measuredWidth, top + child.measuredHeight)
     }
     private fun availableTextWidth(width: Int): Int =
-        (width - dp(14) * 2 - dp(10) - dp(24)).coerceAtLeast(0)
+        (width - leadingSpace(width) - dp(14) * 2 - dp(10) - dp(24)).coerceAtLeast(0)
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
