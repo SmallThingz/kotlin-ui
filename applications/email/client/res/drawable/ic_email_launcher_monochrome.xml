@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Geometry source: android/artwork/launcher-mark.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M14,16H50Q55,16 56.8,20L34.5,34Q32,35.6 29.5,34L7.2,20Q9,16 14,16Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M7,25.5L27.3,38.3Q32,41.3 36.7,38.3L57,25.5V42Q57,48 51,48H13Q7,48 7,42Z" />
+</vector>

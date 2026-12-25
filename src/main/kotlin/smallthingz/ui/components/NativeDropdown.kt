@@ -77,6 +77,8 @@ class NativeDropdown<T>(
     private var optionHeights: DropdownOptionHeights? = null
     private var choiceLabel = false
     private var closed = false
+    internal var alignLeadingToAnchor = false
+    private val sideInset get() = dp(if (alignLeadingToAnchor) 12 else 14)
     private var leadingSpace = 0
     private var trailingSpace = 0
     private var optionContent: NativeDropdownOptionContent? = null
@@ -215,7 +217,7 @@ class NativeDropdown<T>(
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val width = MeasureSpec.getSize(widthSpec)
-        val innerWidth = (width - dp(14) * 2).coerceAtLeast(0)
+        val innerWidth = (width - sideInset * 2).coerceAtLeast(0)
         val unboundedHeight = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
         val innerMaximumHeight = if (unboundedHeight) {
             Int.MAX_VALUE
@@ -227,8 +229,9 @@ class NativeDropdown<T>(
         val available = (innerWidth - arrow.view.measuredWidth - iconGap).coerceAtLeast(0)
         val leading = optionContent?.leading
         val trailing = optionContent?.trailing
-        val leadingWidth = if (leading != null) minOf(dp(24), available) else 0
-        leading?.measure(exact(leadingWidth), exact(minOf(dp(24), innerMaximumHeight)))
+        val iconSize = dp(if (alignLeadingToAnchor) 32 else 24)
+        val leadingWidth = if (leading != null) minOf(iconSize, available, innerMaximumHeight) else 0
+        leading?.measure(exact(leadingWidth), exact(leadingWidth))
         leadingSpace = if (leading != null) minOf(available, leadingWidth + dp(10)) else 0
         val center = available - leadingSpace
         trailing?.measure(atMost((center - dp(40)).coerceAtLeast(0)), heightLimit(innerMaximumHeight))
@@ -252,14 +255,14 @@ class NativeDropdown<T>(
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val rowHeight = (height - dp(10) * 2).coerceAtLeast(0)
         val textY = dp(10) + ((rowHeight - textHeight) / 2f).roundToInt()
-        if (!choiceLabel) placeStart(title, dp(14) + leadingSpace, textY)
-        placeStart(selected, dp(14) + leadingSpace, textY + textHeight - selected.measuredHeight)
-        optionContent?.leading?.let { placeStart(it, dp(14), (height - it.measuredHeight) / 2) }
+        if (!choiceLabel) placeStart(title, sideInset + leadingSpace, textY)
+        placeStart(selected, sideInset + leadingSpace, textY + textHeight - selected.measuredHeight)
+        optionContent?.leading?.let { placeStart(it, sideInset, (height - it.measuredHeight) / 2) }
         optionContent?.trailing?.let {
-            placeStart(it, width - dp(14) - arrow.view.measuredWidth - iconGap - it.measuredWidth,
+            placeStart(it, width - sideInset - arrow.view.measuredWidth - iconGap - it.measuredWidth,
                 (height - it.measuredHeight) / 2)
         }
-        placeStart(arrow.view, dp(14) + leadingSpace + textWidth + trailingSpace + iconGap,
+        placeStart(arrow.view, sideInset + leadingSpace + textWidth + trailingSpace + iconGap,
             dp(10) + ((rowHeight - arrow.view.measuredHeight) / 2f).roundToInt())
         layoutRowIndication()
     }
@@ -269,7 +272,7 @@ class NativeDropdown<T>(
         child.layout(x, top, x + child.measuredWidth, top + child.measuredHeight)
     }
     private fun availableTextWidth(width: Int): Int =
-        (width - dp(14) * 2 - (if (arrow.view.visibility == GONE) 0 else dp(10) + dp(24))).coerceAtLeast(0)
+        (width - sideInset * 2 - (if (arrow.view.visibility == GONE) 0 else dp(10) + dp(24))).coerceAtLeast(0)
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)

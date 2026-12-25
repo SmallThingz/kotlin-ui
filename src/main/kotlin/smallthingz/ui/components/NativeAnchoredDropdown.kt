@@ -76,6 +76,7 @@ data class NativeDropdownChoicePresentation<T>(
     val minimumWidthDp: Int = 0,
     val optionContent: (T, NativeDropdownOptionContent?) -> NativeDropdownOptionContent? = { _, _ -> null },
     val footer: NativeDropdownFooter? = null,
+    val alignLeadingToAnchor: Boolean = false,
 )
 
 /**
@@ -386,7 +387,8 @@ class NativeAnchoredDropdown private constructor(
         private val minimumTarget = (48f * density.density).roundToInt()
         private var footerHeight = 0
         var rowHeight = if (presentation == null) anchorHeight else maxOf(anchorHeight,
-            (72f * density.density).roundToInt(), (20f * density.density + 2f * lineHeight).roundToInt())
+            ((if (presentation.alignLeadingToAnchor) 56f else 72f) * density.density).roundToInt(),
+            (20f * density.density + 2f * lineHeight).roundToInt())
         var rowWidth = anchorWidth
         private val footerGap = (6f * density.density).roundToInt()
         private var collapseAfterDraw = false
@@ -463,7 +465,14 @@ class NativeAnchoredDropdown private constructor(
                     footerHeight = it.measuredHeight
                     readSafeEdges()
                 }
-                if (anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL) x += anchorWidth - rowWidth
+                val rtl = anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL
+                if (rtl) x += anchorWidth - rowWidth
+                if (presentation.alignLeadingToAnchor) {
+                    // Keep the leading image centered over its trigger, including in RTL.
+                    val shift = anchorWidth / 2 - (28f * density.density).roundToInt()
+                    x += if (rtl) -shift else shift
+                    anchorY += (anchorHeight - rowHeight) / 2
+                }
                 x = x.coerceIn(left, right - rowWidth)
                 val minimum = if (content.options.isEmpty()) footerHeight else minimumTarget
                 if (safeBottom - safeTop < minimum) { dispose(); return }
@@ -547,6 +556,7 @@ class NativeAnchoredDropdown private constructor(
                         source.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_YES)) collapse(index)
             }.apply {
                 if (!showSelectionMark) hideChoiceMark()
+                alignLeadingToAnchor = presentation?.alignLeadingToAnchor == true
                 optionAccessibilityLabel = label
                 isSelected = index == selectedPosition
                 bindOptionContent(presentation?.optionContent?.invoke(option, null))

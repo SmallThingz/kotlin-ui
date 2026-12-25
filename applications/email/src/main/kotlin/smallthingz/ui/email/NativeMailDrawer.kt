@@ -87,7 +87,7 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
                 labels[i].endsWith(" · Sign in") || duplicate[users[i]] != 1 -> labels[i]
                 else -> users[i]
             }
-        }, NativeDropdownChoicePresentation(minimumWidthDp = 280, optionContent = { i, previous ->
+        }, NativeDropdownChoicePresentation(minimumWidthDp = 280, alignLeadingToAnchor = chooser === accountMenu, optionContent = { i, previous ->
             if (i == all) option(previous?.leading ?: icon(R.drawable.ic_group), if (i == selected) unread else 0, previous)
             else option(previous?.leading ?: avatar(users[i], true), if (i == selected) unread else 0, previous)
         }, footer = NativeDropdownFooter("Add account", { icon(R.drawable.ic_person_add) }) {
