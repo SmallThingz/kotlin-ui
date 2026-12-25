@@ -149,6 +149,8 @@ internal fun MainActivity.settingsPage(section: String = "settings", connectionR
         }
         sections.forEach { (key, entry) -> destination(entry.first, entry.second) { settingsPage(key) } }
         destination("Connections", Glyph.Devices) { connections() }
+        if(android.os.Build.VERSION.SDK_INT>=37)
+            destination("Local network mail access",Glyph.Devices){requestLocalMailPermission()}
         val storage = group()
         (storage.layoutParams as LinearLayout.LayoutParams).topMargin = dp(spacing.stackedGapDp)
         val usageTitle = "Storage used"

@@ -364,7 +364,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             val credentials = CredentialFieldGroup(ui, ui.controls, specs) { id, text -> login.put(id.key, text) }
             group = credentials
             credentials.bind(Login.entries.map { CredentialFieldState(it, "") })
-            builder.setView(credentials.view)
+            builder.setView(ui.withLocalMailAccess(credentials.view))
         }
         popup = builder.setOnDismissListener { group?.close() }.setPositiveButton("Send") { _, _ ->
             if (current() && !model.busy.value && !model.localDraftBusy.value && loading == null) {

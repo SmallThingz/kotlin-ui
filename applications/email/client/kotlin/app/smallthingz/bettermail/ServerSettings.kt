@@ -105,7 +105,7 @@ private fun MainActivity.editServer(sending: Boolean, user: String, host: String
         return fields.none { it.error != null }
     }
     bind(false)
-    showPage(if (sending) "SMTP · TLS · 465" else "IMAP · TLS · 993", form.view, "servers",
+    showPage(if (sending) "SMTP · TLS · 465" else "IMAP · TLS · 993", withLocalMailAccess(form.view), "servers",
         onBack = { serverSettings() }, action = if (sending) "Save" else "Connect", submit = submit@{
         if (model.busy.value || !bind(true)) return@submit
         if (!valid()) {

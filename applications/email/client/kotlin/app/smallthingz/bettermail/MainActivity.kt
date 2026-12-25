@@ -143,6 +143,31 @@ class MainActivity : AppCompatActivity() {
     }
     internal fun pickFile() = attach.launch(arrayOf("*/*"))
 
+    private val localMailPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notice(if(granted) "Local network mail access allowed" else
+            "Local network mail servers remain blocked. You can manage this permission in Android settings.")
+    }
+
+    internal fun requestLocalMailPermission() {
+        if(android.os.Build.VERSION.SDK_INT<37)return
+        val permission=android.Manifest.permission.ACCESS_LOCAL_NETWORK
+        if(androidx.core.content.ContextCompat.checkSelfPermission(this,permission)==android.content.pm.PackageManager.PERMISSION_GRANTED){
+            MailSheet(this).setTitle("Local network access")
+                .setMessage("Local network mail access is allowed. Public mail servers do not need this permission. You can change it in Android settings.")
+                .setNegativeButton("Close",null).setPositiveButton("Android settings"){_,_->
+                    runCatching { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package",packageName,null))) }
+                }.show()
+            return
+        }
+        MailSheet(this).setTitle("Allow local mail servers?")
+            .setMessage("Only needed for mail servers on your home or office local network. Public mail services do not need it. Android will ask for local network access.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->
+                localMailPermission.launch(permission)
+            }.show()
+    }
+
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val link = intent.data?.takeIf { it.scheme.equals("mailto", true) } ?: return
@@ -559,8 +584,9 @@ class MainActivity : AppCompatActivity() {
                 CredentialFieldState(it.id, value, error = if (validate && value.isBlank()) "Required" else null)
             })
             bind(false)
+            val formView = if(manual) withLocalMailAccess(form.view) else form.view
             showPage(if (manual) "IMAP over TLS" else if (i == 0) "Google" else "Microsoft",
-                form.view, action = "Continue", submit = submit@{
+                formView, action = "Continue", submit = submit@{
                 if (specs.any { values[it.id].isNullOrBlank() }) { bind(true); return@submit }
                 val login = JSONObject().put("user", values.getValue(Login.USER).trim())
                 if (manual) model.send("connect", login.put("host", values.getValue(Login.HOST).trim()).put("password", values[Login.PASSWORD]))
