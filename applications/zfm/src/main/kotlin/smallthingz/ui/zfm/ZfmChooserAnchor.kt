@@ -1,9 +1,11 @@
 package smallthingz.ui.zfm
 
 /** Physical content coordinates, independent of Android View or any storage/backend identity. */
-internal data class ZfmChooserRootBounds(val key: String, val top: Int, val bottom: Int)
+internal data class ZfmChooserRootBounds(val key: String, val top: Long, val bottom: Long)
 internal data class ZfmChooserVisibleRoot(val key: String, val offset: Long)
-internal data class ZfmChooserAnchor(val visible: List<ZfmChooserVisibleRoot>, val scrollY: Int)
+internal data class ZfmChooserAnchor(
+    val visible: List<ZfmChooserVisibleRoot>, val scrollY: Int, val fullyVisibleFocusKey: String? = null,
+)
 
 internal object ZfmChooserAnchors {
     fun <T> physicalOrder(logical: List<T>, bottomFirst: Boolean): List<T> =
@@ -11,25 +13,49 @@ internal object ZfmChooserAnchors {
 
     fun capture(
         rows: List<ZfmChooserRootBounds>, scrollY: Int, viewportHeight: Int, bottomFirst: Boolean,
-        clipTop: Int = 0, clipBottom: Int = 0,
+        clipTop: Int = 0, clipBottom: Int = 0, focusedKey: String? = null,
     ): ZfmChooserAnchor {
         val start = scrollY.toLong() + clipTop.coerceAtLeast(0)
         val end = scrollY.toLong() + viewportHeight - clipBottom.coerceAtLeast(0)
         val visible = if (end <= start) emptyList() else rows.filter {
-            it.bottom > it.top && it.bottom.toLong() > start && it.top.toLong() < end
+            it.bottom > it.top && it.bottom > start && it.top < end
         }.sortedBy { it.top }
-        // Prefer the reading edge, but retain every visible candidate in case that key disappears.
-        return ZfmChooserAnchor(physicalOrder(visible, bottomFirst).map {
-            ZfmChooserVisibleRoot(it.key, it.top.toLong() - scrollY)
-        }, scrollY)
+        val candidates = ArrayList<ZfmChooserVisibleRoot>(visible.size)
+        var fullyVisibleFocusKey: String? = null
+        for (row in physicalOrder(visible, bottomFirst)) {
+            val candidate = ZfmChooserVisibleRoot(row.key, row.top - scrollY)
+            if (row.key == focusedKey) {
+                candidates.add(0, candidate)
+                if (row.top >= start && row.bottom <= end) fullyVisibleFocusKey = row.key
+            } else candidates.add(candidate)
+        }
+        return ZfmChooserAnchor(candidates, scrollY, fullyVisibleFocusKey)
     }
 
-    fun restore(anchor: ZfmChooserAnchor, rows: List<ZfmChooserRootBounds>, maximum: Int): Int {
+    fun restore(
+        anchor: ZfmChooserAnchor, rows: List<ZfmChooserRootBounds>, maximum: Int, viewportHeight: Int,
+        clipTop: Int = 0, clipBottom: Int = 0, currentFocusKey: String? = null,
+    ): Int {
+        val limit = maximum.coerceAtLeast(0)
         val live = rows.filter { it.bottom > it.top }.associateBy { it.key }
         val survivor = anchor.visible.firstOrNull { it.key in live }
-        val target = if (survivor == null) anchor.scrollY.toLong()
-            else live.getValue(survivor.key).top.toLong() - survivor.offset
-        return target.coerceIn(0L, maximum.coerceAtLeast(0).toLong()).toInt()
+            ?: return anchor.scrollY.coerceIn(0, limit)
+        val row = live.getValue(survivor.key)
+        val target = (row.top - survivor.offset).coerceIn(0L, limit.toLong())
+        val start = target + clipTop.coerceAtLeast(0)
+        val end = target + viewportHeight - clipBottom.coerceAtLeast(0)
+        if (end <= start) return target.toInt()
+
+        // Preserve full visibility for the same focus owner when it fits. Other anchors
+        // keep even a partial intersection, or reveal the nearer edge when wholly hidden.
+        val delta = when {
+            survivor.key == anchor.fullyVisibleFocusKey && survivor.key == currentFocusKey &&
+                row.bottom - row.top <= end - start -> 0L.coerceIn(row.bottom - end, row.top - start)
+            row.top >= end -> minOf(row.bottom - end, row.top - start)
+            row.bottom <= start -> maxOf(row.top - start, row.bottom - end)
+            else -> 0L
+        }
+        return (target + delta).coerceIn(0L, limit.toLong()).toInt()
     }
 }
 

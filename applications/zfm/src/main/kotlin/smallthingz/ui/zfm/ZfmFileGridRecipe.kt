@@ -6,6 +6,8 @@ import android.os.Build
 import android.text.BoringLayout
 import android.text.Layout
 import android.text.TextPaint
+import android.text.TextUtils
+import android.view.Gravity
 import smallthingz.ui.components.NativeTextStyle
 import smallthingz.ui.text.font.FontFamily
 import smallthingz.ui.text.font.FontStyle
@@ -23,6 +25,41 @@ data class ZfmFileGridRecipe(
     val metadataGapDp: Int = 4,
 ) {
     init { require(metadataGapDp >= 0) }
+
+    /** Category Search keeps this geometry while its keyboard opens and closes. */
+    fun compactMediaSearch(landscape: Boolean, fontScale: Float): Boolean =
+        landscape && fontScale.isFinite() && fontScale > 0f && fontScale <= 1.15f
+
+    val compactVerticalPaddingDp: Int get() = 2
+    val compactLabelGapDp: Int get() = 3
+    val compactMetadataGapDp: Int get() = minOf(metadataGapDp, 1)
+
+    /** The width remains the thumbnail request bound; only its presentation height changes. */
+    fun previewHeightPx(width: Int, compact: Boolean): Int {
+        require(width >= 0)
+        return if (compact) ((width.toLong() * 9 + 8) / 16).toInt() else width
+    }
+
+    /** Normal grid captions reserve two font-scaled lines; compact captions grow only when paid. */
+    fun bindCompactFilename(label: ZfmFilenameText, name: String, compact: Boolean) {
+        bindCompactFilename(label, name, compact, twoLineCompact = false)
+    }
+
+    /** Keep natural wrapping for the preview's measured two-line height-credit probe. */
+    fun bindCompactFilename(label: ZfmFilenameText, name: String, compact: Boolean,
+        twoLineCompact: Boolean) {
+        val singleLine = compact && !twoLineCompact
+        label.setSingleLine(singleLine)
+        label.minLines = if (compact) 1 else 2
+        label.maxLines = if (singleLine) 1 else 2
+        // Start at the same caption baseline without replacing horizontal/bidi alignment.
+        label.gravity = (label.gravity and Gravity.VERTICAL_GRAVITY_MASK.inv()) or Gravity.TOP
+        label.ellipsize = if (singleLine) TextUtils.TruncateAt.MIDDLE else TextUtils.TruncateAt.END
+        // The previous two-line fit may contain a synthetic newline or ellipsis.
+        // The owner has already bound this SAME raw name through bindName.
+        if (!TextUtils.equals(label.text, name)) label.text = name
+        label.requestLayout()
+    }
 
     /** Cache per configuration; callers subtract their own viewport insets before choosing spans. */
     fun minimumCellWidthPx(context: Context, horizontalPaddingDp: Int = 8): Int {

@@ -3,11 +3,14 @@ package smallthingz.ui.zfm
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Paint
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.text.BoringLayout
 import android.text.Layout
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.LinearLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.filters.SdkSuppress
@@ -191,5 +194,97 @@ class ZfmFileGridMetricsIntegrationTest {
             adjustedTitle.paint.measureText("Documents") != normalTitle.paint.measureText("Documents"))
         assertRendererFits(adjusted, ZfmFileGridRecipe(titleStyle = style))
         assertRendererFits(adjusted, ZfmFileGridRecipe.Default)
+    }
+
+    @Test fun normalGridReservesCaptionLinesAndAlignsMetadataAtBothFontScales() = main {
+        for (fontScale in listOf(1f, 2f)) for (rtl in listOf(false, true)) {
+            val context = context(fontScale)
+            val theme = ZfmTheme.resolve(context, dark = false)
+            val recipe = theme.fileGrid
+            for (width in listOf(120, 220)) {
+                fun caption(name: String): Pair<ZfmFilenameText, NativeText> {
+                    val title = ZfmFilenameText(context, theme.palette, recipe.titleStyle).apply {
+                        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                        bindName(name, directory = false)
+                        recipe.bindCompactFilename(this, name, compact = false)
+                    }
+                    val detail = NativeText(context, theme.palette, recipe.detailStyle).apply {
+                        text = "2.0 MiB"
+                        setPadding(0, (recipe.metadataGapDp * resources.displayMetrics.density).roundToInt(), 0, 0)
+                    }
+                    val column = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                        addView(title, LinearLayout.LayoutParams(-1, -2))
+                        addView(detail, LinearLayout.LayoutParams(-1, -2))
+                    }
+                    column.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                    column.layout(0, 0, column.measuredWidth, column.measuredHeight)
+                    assertEquals(Gravity.TOP, title.gravity and Gravity.VERTICAL_GRAVITY_MASK)
+                    assertEquals(Gravity.END, title.gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK)
+                    return title to detail
+                }
+                val (short, shortDetail) = caption("a.png")
+                val (long, longDetail) = caption("gallery_heal_" + "edited_".repeat(12) + "final.png")
+                assertEquals("Short names stay natural text, without a synthetic blank line", "a.png", short.text.toString())
+                assertEquals(1, checkNotNull(short.layout).lineCount)
+                assertEquals(2, checkNotNull(long.layout).lineCount)
+                assertEquals("The caption slot uses the current typography for both names", short.height, long.height)
+                assertEquals("Metadata shares a baseline within the row",
+                    shortDetail.top + shortDetail.baseline, longDetail.top + longDetail.baseline)
+                assertEquals(short.textSize, long.textSize, 0f)
+            }
+        }
+    }
+
+    @Test fun compactCaptionKeepsNaturalHeightCreditAndReturnsToReservedGrid() = main {
+        for (fontScale in listOf(1f, 2f)) {
+            val context = context(fontScale)
+            val theme = ZfmTheme.resolve(context, dark = false)
+            val recipe = theme.fileGrid
+            val width = 220
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
+            val heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            for (name in listOf("a.png", "gallery_heal_" + "edited_".repeat(12) + "final.png")) {
+                val title = ZfmFilenameText(context, theme.palette, recipe.titleStyle).apply {
+                    layoutParams = ViewGroup.LayoutParams(-1, -2)
+                    bindName(name, directory = false)
+                }
+                recipe.bindCompactFilename(title, name, compact = false)
+                title.measure(widthSpec, heightSpec)
+                val normalHeight = title.measuredHeight
+                val textSize = title.textSize
+                recipe.bindCompactFilename(title, name, compact = true)
+                title.measure(widthSpec, heightSpec)
+                val oneLineHeight = title.measuredHeight
+                val preview = ZfmFilePreview(context, theme, ColorDrawable()).apply {
+                    bindCompactCaption(true, title, name)
+                }
+                val image = preview.getChildAt(0)
+                preview.measure(widthSpec, heightSpec)
+                title.measure(widthSpec, heightSpec)
+                assertEquals("Extra caption height is paid entirely by the preview",
+                    recipe.previewHeightPx(width, compact = true) + oneLineHeight,
+                    preview.measuredHeight + title.measuredHeight)
+                if (name == "a.png") assertEquals("A short compact caption spends no blank-line credit",
+                    oneLineHeight, title.measuredHeight)
+                preview.bindCompactCaption(false, title, name)
+                preview.measure(widthSpec, heightSpec)
+                title.measure(widthSpec, heightSpec)
+                assertEquals(normalHeight, title.measuredHeight)
+                assertEquals(width, preview.measuredHeight)
+                assertEquals(textSize, title.textSize, 0f)
+                preview.bindCompactCaption(true, title, name)
+                val fixedHeight = recipe.previewHeightPx(width, compact = true)
+                preview.measure(widthSpec, View.MeasureSpec.makeMeasureSpec(fixedHeight, View.MeasureSpec.EXACTLY))
+                title.measure(widthSpec, heightSpec)
+                assertEquals(fixedHeight, preview.measuredHeight)
+                assertEquals("An exact preview height cannot pay for a second caption line",
+                    oneLineHeight, title.measuredHeight)
+                assertEquals(1, checkNotNull(title.layout).lineCount)
+                assertSame("Presentation changes retain the thumbnail View", image, preview.getChildAt(0))
+            }
+        }
     }
 }
