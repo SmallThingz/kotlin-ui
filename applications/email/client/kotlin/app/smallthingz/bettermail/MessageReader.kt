@@ -6,6 +6,7 @@ import android.text.TextUtils
 import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.MenuItem
+import android.view.View
 import android.webkit.WebResourceResponse
 import android.widget.ScrollView
 import java.io.InputStream
@@ -33,6 +34,7 @@ import smallthingz.ui.components.NativeTextStyle
 /** Keep Chromium at viewport size. The native header travels with the same scroll offset. */
 internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private val colors = ui.palette
+    private var viewEpoch = 0L
     private fun dp(value: Int) = ui.dp(value)
     private fun label(size: Float, line: Float, weight: Int = 400) =
         NativeText(ui, colors.pageControls, NativeTextStyle(size, line, weight)).apply {
@@ -98,36 +100,37 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     }
 
     private fun forward(page: JSONObject) {
-        if (!page.canForwardOriginal()) { forwardText(page); return }
+        val epoch=viewEpoch
+        if (!page.canForwardOriginal()) { forwardText(page,epoch); return }
         MailSheet(ui).setTitle("Forward message")
             .setItems(arrayOf("Forward as text","Forward original as attachment")) { _, choice ->
-                if (activePage()!==page) return@setItems
-                if (choice==0) forwardText(page) else MailSheet(ui)
+                if (activePage()!==page || epoch!=viewEpoch) return@setItems
+                if (choice==0) forwardText(page,epoch) else MailSheet(ui)
                     .setTitle("Forward original as attachment?")
                     .setMessage("The attached .eml includes the original headers and all original attachments. Choose recipients in the composer; nothing is sent now.")
                     .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Continue to composer") { _, _ -> forwardAttachment(page) }.show()
+                    .setPositiveButton("Continue to composer") { _, _ -> forwardAttachment(page,epoch) }.show()
             }.setNegativeButton("Cancel",null).show()
     }
 
-    private fun forwardAttachment(page: JSONObject) {
-        if (activePage()!==page || !page.canForwardOriginal() || forwardPending?.isActive==true) return
+    private fun forwardAttachment(page: JSONObject, epoch:Long) {
+        if (activePage()!==page || epoch!=viewEpoch || !page.canForwardOriginal() || forwardPending?.isActive==true) return
         val id=page.originalSourceId()
         forwardPending=ui.lifecycleScope.launch {
             try {
                 val source=loadMessageSource(page,"forward-attachment")
-                if (activePage()!==page || page.originalSourceId()!=id || source.optLong("id",-1)!=id) return@launch
+                if (activePage()!==page || epoch!=viewEpoch || page.originalSourceId()!=id || source.optLong("id",-1)!=id) return@launch
                 ui.editor=Composer(ui,source.getJSONObject("editor"))
             }catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){
-                if(activePage()===page)ui.notice("Original cannot be forwarded losslessly. Save the .eml instead.")
+                if(activePage()===page && epoch==viewEpoch)ui.notice("Original cannot be forwarded losslessly. Save the .eml instead.")
             }finally{
                 if(current===page)forwardPending=null
             }
         }
     }
 
-    private fun forwardText(page: JSONObject) {
+    private fun forwardText(page: JSONObject, epoch:Long) {
         val row = page.getJSONArray("rows").getJSONObject(page.getInt("selected"))
         ui.lifecycleScope.launch {
             val message = withContext(Dispatchers.Default) {
@@ -137,7 +140,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
                         android.text.Html.FROM_HTML_MODE_COMPACT).toString()
                 }
             }
-            if (activePage() !== page) return@launch
+            if (activePage() !== page || epoch!=viewEpoch) return@launch
             val title = row.label("subject")
             val sender = row.label("address").ifBlank { row.label("sender") }
             ui.editor = Composer(ui, JSONObject().put("subject", "Fwd: $title")
@@ -271,6 +274,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
 
     fun toggleFormat() {
         val page = activePage() ?: return
+        val epoch=viewEpoch
         val rich = page.label("rich")
         if (rich.isEmpty() || page.originalSourceId() == null || formatPending?.isActive == true) return
         if (showPlain) {
@@ -284,14 +288,14 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         formatPending = ui.lifecycleScope.launch {
             try {
                 val result = loadMessageSource(page, "plain")
-                if (activePage() !== page) return@launch
+                if (activePage() !== page || epoch!=viewEpoch) return@launch
                 resetBody()
                 showPlain = true
                 renderBody(result.getString("body"), false, false)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (activePage() === page) ui.notice("Plain text unavailable")
+                if (activePage() === page && epoch==viewEpoch) ui.notice("Plain text unavailable")
             } finally {
                 if (current === page) {
                     formatPending = null
@@ -389,7 +393,22 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         web.loadUrl(url)
     }
 
+    // The same selected JSONObject can survive a compact/page/background
+    // transition. Retire source receipts even if the reader is later shown
+    // again with exactly that object. Modal sheets do not hide the reader.
+    fun retireView() {
+        viewEpoch++
+        forwardPending?.cancel()
+        formatPending?.cancel()
+    }
+
+    override fun onVisibilityChanged(changedView:View,visibility:Int) {
+        super.onVisibilityChanged(changedView,visibility)
+        if(visibility!=View.VISIBLE)retireView()
+    }
+
     private fun reset() {
+        retireView()
         formatPending?.cancel()
         formatPending = null
         forwardPending?.cancel()
