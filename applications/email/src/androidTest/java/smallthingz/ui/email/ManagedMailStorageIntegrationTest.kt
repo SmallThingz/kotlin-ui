@@ -11,6 +11,15 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ManagedMailStorageIntegrationTest {
+    @Test fun nonSecureDirectoryProviderCannotDelete() {
+        val unsupported = object : java.nio.file.DirectoryStream<java.nio.file.Path> {
+            override fun iterator(): MutableIterator<java.nio.file.Path> = mutableListOf<java.nio.file.Path>().iterator()
+            override fun close() {}
+        }
+        assertFalse(deleteStorageLeaf(unsupported, java.nio.file.Paths.get("eligible-file")))
+        assertFalse(deleteStorageLeaf(unsupported, java.nio.file.Paths.get("..")))
+    }
+
     @Test fun exactInventoryProtectionAndDeletionReceipt() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val isolated = context.cacheDir.resolve("storage-fixture-${UUID.randomUUID()}")
@@ -74,7 +83,12 @@ class ManagedMailStorageIntegrationTest {
             assertTrue(message.renameTo(newer)); assertTrue(message.mkdir())
             assertEquals(ManagedMailStorage.DeleteResult.CHANGED, storage.delete(current, copy.id))
             assertTrue(message.isDirectory); assertEquals("new copy", newer.readText())
-            assertTrue(message.delete()); assertTrue(newer.renameTo(message))
+            assertTrue(message.delete())
+            Os.symlink(unrelated.path, message.path)
+            assertEquals(ManagedMailStorage.DeleteResult.CHANGED, storage.delete(current, copy.id))
+            assertEquals("do not list", unrelated.readText()); assertTrue(java.nio.file.Files.isSymbolicLink(message.toPath()))
+            Os.remove(message.path)
+            assertTrue(newer.renameTo(message))
             val restored = storage.scan()
             val restoredCopy = restored.items.single { it.category == ManagedMailStorage.Category.MESSAGES }
             assertEquals(ManagedMailStorage.DeleteResult.DELETED, storage.delete(restored, restoredCopy.id))

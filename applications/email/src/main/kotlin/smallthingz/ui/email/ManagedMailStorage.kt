@@ -7,7 +7,10 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
 import java.io.File
+import java.nio.file.DirectoryStream
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
 import java.util.UUID
 
 /** App-owned cache inventory only. Never reads message payloads, secrets or arbitrary paths. */
@@ -147,21 +150,35 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
                 val pinned = Os.fstat(fd)
                 if (!dir(pinned) || id(pinned) != receipt.parents.last().second || !parentsMatch()) return DeleteResult.CHANGED
                 ParcelFileDescriptor.dup(fd).use { held ->
-                    val leaf = File("/proc/self/fd/${held.fd}", receipt.file.name)
-                    val current = stat(leaf) ?: return DeleteResult.CHANGED
-                    if (!regular(current) || stamp(current) != receipt.stamp || !parentsMatch() ||
-                        (receipt.item.category == Category.ATTACHMENTS && !oldExport(current))) return DeleteResult.CHANGED
-                    // Public Android Os.remove can unlink files or remove empty
-                    // directories. Admission above is exclusively an exact owned
-                    // single-link regular file and a pinned parent, never a
-                    // directory receipt, arbitrary path, recursion or server
-                    // action. The serialized same-app cache worker excludes
-                    // supported writers; check+remove is not a hostile same-UID
-                    // atomic CAS (a malicious last-instant swap remains a race).
-                    Os.remove(leaf.path)
-                    DeleteResult.DELETED
+                    val anchor = File("/proc/self/fd/${held.fd}")
+                    val leaf = anchor.resolve(receipt.file.name)
+                    Files.newDirectoryStream(anchor.toPath()).use { entries ->
+                        val current = stat(leaf) ?: return DeleteResult.CHANGED
+                        if (!regular(current) || stamp(current) != receipt.stamp || !parentsMatch() ||
+                            (receipt.item.category == Category.ATTACHMENTS && !oldExport(current))) return DeleteResult.CHANGED
+                        // Prefer the public file-only relative unlink operation
+                        // when the provider exposes a secure directory stream.
+                        // Its directory was opened through our held descriptor,
+                        // not through the potentially renamed original path.
+                        // No Os.remove fallback: that API can remove an empty
+                        // replacement directory. Unsupported provider is an
+                        // honest failure, with the admitted item unchanged.
+                        if (deleteStorageLeaf(entries, leaf.toPath().fileName)) DeleteResult.DELETED
+                        else DeleteResult.FAILED
+                    }
                 }
             } finally { Os.close(fd) }
         } catch (_: Exception) { DeleteResult.FAILED }
     }
+}
+
+
+// Only the provider's directory-relative file deletion can authorize a leaf.
+// A non-secure stream cannot be safely substituted by File.delete/Os.remove.
+internal fun deleteStorageLeaf(entries: DirectoryStream<Path>, leaf: Path): Boolean {
+    if (leaf.isAbsolute || leaf.nameCount != 1 || leaf.toString() in listOf("", ".", "..")) return false
+    if (entries !is SecureDirectoryStream<*>) return false
+    @Suppress("UNCHECKED_CAST")
+    (entries as SecureDirectoryStream<Path>).deleteFile(leaf)
+    return true
 }
