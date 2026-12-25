@@ -26,13 +26,23 @@ class ReverbBrowserChromeControlsScroll(context: Context, private var theme: Rev
         if (disclosure) background = disclosureBackground()
         ReverbTextSurface.invalidate(this)
     }
-    fun showBrowserDisclosure(show: Boolean) {
-        if (disclosure == show) return
+    private var anchorBottom = false
+
+    fun showBrowserDisclosure(show: Boolean, atBottom: Boolean = false) {
+        if (disclosure == show && anchorBottom == atBottom) return
+        anchorBottom = atBottom
         disclosure = show
-        layoutParams = FrameLayout.LayoutParams(-1, if (show) -2 else -1)
+        layoutParams = FrameLayout.LayoutParams(-1, if (show) -2 else -1, if (atBottom) Gravity.BOTTOM else Gravity.TOP)
         background = if (show) disclosureBackground() else null
         isClickable = show
     }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        // Keep the nearest match visible as the keyboard resizes the viewport.
+        val followEnd = anchorBottom && (!isLaidOut || !canScrollVertically(1))
+        super.onLayout(changed, l, t, r, b)
+        if (followEnd && childCount > 0) scrollTo(0, getChildAt(0).bottom)
+    }
+
     override fun onMeasure(w: Int, h: Int) {
         val height = if (disclosure && MeasureSpec.getMode(h) == MeasureSpec.AT_MOST)
             MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(h) * 2 / 3, MeasureSpec.AT_MOST) else h
