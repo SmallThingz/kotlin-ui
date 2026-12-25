@@ -34,10 +34,16 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         USER("user", "Username"), PASSWORD("password", "App password")
     }
     private val model = ui.model
-    private val owner = model.activeHost to model.activeUser
-    private val localOwner = model.page.value.optJSONObject("draftOwner")
+    private val owner = draft.optJSONObject("composeOwner")?.let { it.optString("host") to it.optString("user") }
+        ?: (model.activeHost to model.activeUser)
+    private val localOwner = (if (draft.has("localOwner")) draft.optJSONObject("localOwner")
+        else model.page.value.optJSONObject("draftOwner"))?.let { JSONObject(it.toString()) }
+    private val createToken = draft.optString("localCreateToken").ifEmpty {
+        (java.util.UUID.randomUUID().toString() + java.util.UUID.randomUUID().toString()).replace("-", "")
+    }
     private var released = false
-    private fun current() = !released && ui.editor === this && owner == (model.activeHost to model.activeUser)
+    private fun current() = !released && ui.editor === this && owner == (model.activeHost to model.activeUser) &&
+        (localOwner == null || model.ownsLocalDraft(localOwner))
     private var warnedSubject = draft.optBoolean("warnedSubject")
     private var uncertain = draft.optBoolean("uncertain")
     private var loading: Job? = null
@@ -61,6 +67,9 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
     private val column = ui.column()
 
     init {
+        draft.put("composeOwner", JSONObject().put("host",owner.first).put("user",owner.second))
+        draft.put("localOwner", localOwner ?: JSONObject.NULL)
+        draft.put("localCreateToken", createToken)
         model.draft = draft
         ui.lifecycle.addObserver(this)
         val extra = recipients.filterKeys { it != "to" }
@@ -106,7 +115,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         })
         ui.showPage("New message", column, action = "Send", submit = { confirm() }, onBack = guardDraft@{
             if (model.busy.value || model.localDraftBusy.value || loading != null) return@guardDraft
-            if (!hasContent() && localReceipt() == null) close()
+            if (!hasContent() && localReceipt() == null && !localSaveUncertain()) close()
             else if (localOwner != null && model.ownsLocalDraft(localOwner)) {
                 popup = MailSheet(ui).setTitle("Save or discard message?")
                     .setItems(arrayOf("Save local draft", "Discard")) { _, choice ->
@@ -120,7 +129,8 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         })
         val sender = model.outgoing()?.label("from").orEmpty().ifBlank { model.activeUser }
         if (sender.contains('@')) ui.toolbar.setHeading("New message", sender)
-        if (model.busy.value || model.localDraftBusy.value) enable(false)
+        if (model.busy.value || model.localDraftBusy.value || owner != (model.activeHost to model.activeUser) ||
+            localOwner?.let { !model.ownsLocalDraft(it) } == true) enable(false)
     }
 
     private fun snapshot() = JSONObject().apply {
@@ -134,20 +144,36 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         put("uncertain", uncertain)
         put("expanded", recipients.getValue("cc").visibility == View.VISIBLE)
         put("attachments", JSONArray().apply { attachments.objects().forEach { put(it) } })
+        put("composeOwner", JSONObject().put("host",owner.first).put("user",owner.second))
+        put("localOwner", localOwner ?: JSONObject.NULL)
+        put("localCreateToken", createToken)
+        put("localSaveUncertain", localSaveUncertain())
         localReceipt()?.let { put("localDraft", it) }
     }
 
-    private fun localReceipt() = model.draft?.optJSONObject("localDraft") ?: draft.optJSONObject("localDraft")
+    private fun localReceipt(): JSONObject? {
+        val retained = model.draft
+        return if (retained?.optString("localCreateToken") == createToken) retained?.optJSONObject("localDraft")
+            else draft.optJSONObject("localDraft")
+    }
+    private fun localSaveUncertain(): Boolean {
+        val retained=model.draft
+        return if (retained?.optString("localCreateToken")==createToken) retained?.optBoolean("localSaveUncertain") == true
+            else draft.optBoolean("localSaveUncertain")
+    }
     private fun hasContent() = body.text.isNotEmpty() || subject.text.isNotEmpty() ||
         attachments.length() != 0 || recipients.values.any { it.text.isNotEmpty() }
 
     fun retain() { model.draft = snapshot() }
 
     fun persistOnStop() {
-        if (model.busy.value || model.localDraftBusy.value || loading != null) return
+        if (!current() || model.localDraftBusy.value) return
+        // Attachment loading is cancelled on rotation; retain all edits and
+        // already owned attachments even when the next file isn't ready.
         retain()
+        if (model.busy.value || loading != null) return
         val owner = localOwner ?: return
-        if (!current() || !model.ownsLocalDraft(owner) || (!hasContent() && localReceipt() == null)) return
+        if (!model.ownsLocalDraft(owner) || localSaveUncertain() || (!hasContent() && localReceipt() == null)) return
         model.draft?.let { model.persistLocalDraftOnStop(owner, it) }
     }
 
@@ -162,7 +188,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         if (!model.runLocalDraft("draft-save", owner, previous, fields) { outcome ->
             outcome.onSuccess { result ->
                 val saved = result.getJSONObject("draft")
-                if (model.draft === fields) fields.put("localDraft", saved)
+                if (model.draft === fields) fields.put("localDraft", saved).put("localSaveUncertain",false)
                 // A rotated composer retains this exact model snapshot. Never
                 // resend or close the replacement activity automatically.
                 if (current()) {
@@ -175,14 +201,23 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
                     } else enable()
                 }
             }.onFailure { error ->
-                if (current()) failure(error.message ?: "Local draft could not be saved")
+                if (previous == null && model.draft === fields) fields.put("localSaveUncertain",true)
+                if (current()) failure(if (previous==null) "Local draft save unconfirmed. Reopen Local drafts before discarding." else
+                    error.message ?: "Local draft could not be saved")
                 else if (model.draft === fields) model.events.trySend(JSONObject().put("error","Local draft could not be saved"))
             }
         }) enable()
     }
 
     private fun discardLocal() {
-        val receipt = localReceipt() ?: return close()
+        val receipt = localReceipt()
+        if (receipt == null) {
+            if (localSaveUncertain()) popup = MailSheet(ui).setTitle("Close editor?")
+                .setMessage("A previous save may have completed. Closing does not remove an unconfirmed local draft. Check Local drafts.")
+                .setNegativeButton("Keep editing",null).setPositiveButton("Close") { _, _ -> if(current())close() }.show()
+            else close()
+            return
+        }
         val owner = localOwner ?: return failure("Local draft account changed")
         if (model.localDraftBusy.value || loading != null || !current()) return
         popup = MailSheet(ui).setTitle("Delete saved local draft?")
@@ -304,6 +339,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             recipients.getValue("to").requestFocus()
             return failure("Add a recipient before sending.")
         }
+        uncertain = uncertain || localReceipt()?.optBoolean("uncertain") == true
         if (uncertain && !retry) {
             popup = MailSheet(ui).setTitle("Send another copy?")
                 .setMessage("The previous attempt may have succeeded. Check Sent before trying again.")
@@ -331,6 +367,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         popup = builder.setOnDismissListener { group?.close() }.setPositiveButton("Send") { _, _ ->
             if (current() && !model.busy.value && !model.localDraftBusy.value && loading == null) {
                 val submit = {
+                    uncertain = true
                     enable(false)
                     retain()
                     model.send("submit", login, changes = model.draft)
@@ -346,7 +383,8 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             view.isEnabled = enabled
             if (view is ViewGroup) for (i in 0 until view.childCount) bind(view.getChildAt(i))
         }
-        if (enabled && (loading != null || model.localDraftBusy.value)) return
+        if (enabled && (loading != null || model.localDraftBusy.value || !current())) return
+        if (enabled) uncertain = uncertain || localReceipt()?.optBoolean("uncertain") == true
         bind(column)
         bindReceipt(receipt.checked, enabled)
     }

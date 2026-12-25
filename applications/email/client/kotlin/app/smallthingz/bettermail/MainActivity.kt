@@ -459,13 +459,13 @@ class MainActivity : AppCompatActivity() {
                         if (model.page.value === page) model.send("read", stars[it].getInt("id"))
                     }
                 }
-                if (!unified && page.optJSONObject("draftOwner") != null)
-                    action("Local drafts") { showLocalDrafts(page.getJSONObject("draftOwner")) }
                 action(if (unified) "Sync all accounts" else "Refresh",
                     if (resources.configuration.screenWidthDp < 300) null else Glyph.Loop) { refresh() }
                 if (page.optBoolean("newer")) action("Newer") { model.send("newer") }
                 if (page.optBoolean("older")) action("Older") { model.send("older") }
             }
+            if (!unified && page.optJSONObject("draftOwner") != null)
+                action("Local drafts") { showLocalDrafts(page.getJSONObject("draftOwner")) }
             if (authorizing) {
                 if (mailbox) action("Cancel sign-in", Glyph.Close) { model.stopPolling() }
             }
