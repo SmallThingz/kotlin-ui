@@ -88,6 +88,11 @@ class ManagedMailStorageIntegrationTest {
             assertEquals(ManagedMailStorage.DeleteResult.CHANGED, storage.delete(current, copy.id))
             assertEquals("do not list", unrelated.readText()); assertTrue(java.nio.file.Files.isSymbolicLink(message.toPath()))
             Os.remove(message.path)
+            // Public SDK FIFO fixture; no file read or blocking open.
+            Os.mkfifo(message.path, 384) // owner rw
+            assertEquals(ManagedMailStorage.DeleteResult.CHANGED, storage.delete(current, copy.id))
+            assertTrue(android.system.OsConstants.S_ISFIFO(Os.lstat(message.path).st_mode))
+            Os.remove(message.path)
             assertTrue(newer.renameTo(message))
             val restored = storage.scan()
             val restoredCopy = restored.items.single { it.category == ManagedMailStorage.Category.MESSAGES }
