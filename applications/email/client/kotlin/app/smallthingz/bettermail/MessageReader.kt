@@ -117,6 +117,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         if (activePage()!==page || epoch!=viewEpoch || !page.canForwardOriginal() || forwardPending?.isActive==true) return
         val id=page.originalSourceId()
         forwardPending=ui.lifecycleScope.launch {
+            val job=coroutineContext[Job]
             try {
                 val source=loadMessageSource(page,"forward-attachment")
                 if (activePage()!==page || epoch!=viewEpoch || page.originalSourceId()!=id || source.optLong("id",-1)!=id) return@launch
@@ -125,7 +126,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             catch(_:Exception){
                 if(activePage()===page && epoch==viewEpoch)ui.notice("Original cannot be forwarded losslessly. Save the .eml instead.")
             }finally{
-                if(current===page)forwardPending=null
+                if(current===page && forwardPending===job)forwardPending=null
             }
         }
     }
@@ -286,6 +287,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         }
         formatAction?.isEnabled = false
         formatPending = ui.lifecycleScope.launch {
+            val job=coroutineContext[Job]
             try {
                 val result = loadMessageSource(page, "plain")
                 if (activePage() !== page || epoch!=viewEpoch) return@launch
@@ -297,7 +299,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             } catch (_: Exception) {
                 if (activePage() === page && epoch==viewEpoch) ui.notice("Plain text unavailable")
             } finally {
-                if (current === page) {
+                if (current === page && formatPending===job) {
                     formatPending = null
                     updateFormatAction()
                 }
