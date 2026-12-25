@@ -396,8 +396,14 @@ class MainActivity : AppCompatActivity() {
             page.optJSONObject("original")?.let { original ->
                 action("Save as .eml") { documents.save(original) }
             }
+            val format = if (page.originalSourceId() != null && page.label("rich").isNotEmpty()) {
+                toolbar.menu.add(0, actionId++, 0, "Show plain text").apply {
+                    setOnMenuItemClickListener { reader().toggleFormat(); true }
+                }
+            } else null
+            if (page.originalSourceId() != null) action("Show headers") { showMessageHeaders(page) }
             action("Print") { printMessage(page) }
-            reader().display(page, images)
+            reader().display(page, images, format)
         } else {
             if (mailbox) {
                 toolbar.setNavigationIcon(R.drawable.ic_menu)

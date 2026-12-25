@@ -12,6 +12,7 @@ import java.io.InputStream
 import java.io.SequenceInputStream
 import java.util.Enumeration
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -114,6 +115,9 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
 
     private var current: JSONObject? = null
     private var imageAction: MenuItem? = null
+    private var formatAction: MenuItem? = null
+    private var formatPending: Job? = null
+    private var showPlain = false
     private var pending: Job? = null
     private var payload: Payload? = null
     private var documentInset = -1
@@ -227,22 +231,64 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         return DateUtils.formatDateTime(ui, millis, flags)
     }
 
-    fun display(page: JSONObject, images: MenuItem) {
+    private fun updateFormatAction() {
+        formatAction?.title = if (showPlain) "Show HTML" else "Show plain text"
+        formatAction?.isEnabled = formatPending?.isActive != true
+    }
+
+    fun toggleFormat() {
+        val page = activePage() ?: return
+        val rich = page.label("rich")
+        if (rich.isEmpty() || page.originalSourceId() == null || formatPending?.isActive == true) return
+        if (showPlain) {
+            resetBody()
+            showPlain = false
+            updateFormatAction()
+            renderBody(rich, true, true)
+            return
+        }
+        formatAction?.isEnabled = false
+        formatPending = ui.lifecycleScope.launch {
+            try {
+                val result = loadMessageSource(page, "plain")
+                if (activePage() !== page) return@launch
+                resetBody()
+                showPlain = true
+                renderBody(result.getString("body"), false, false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (activePage() === page) ui.notice("Plain text unavailable")
+            } finally {
+                if (current === page) {
+                    formatPending = null
+                    updateFormatAction()
+                }
+            }
+        }
+    }
+
+    fun display(page: JSONObject, images: MenuItem, format: MenuItem?) {
         val row = page.getJSONArray("rows").getJSONObject(page.getInt("selected"))
         val previous = current
         current = page
         imageAction = images
+        formatAction = format
         reply.bindAction(density, page.optBoolean("reply"), colors.primary, colors.primary) {
             activePage()?.let(ui::reply)
         }
         if (previous === page || (previous != null && previous.opt("rich") === page.opt("rich") &&
-                previous.opt("body") === page.opt("body") && previous.opt("folder") == page.opt("folder") &&
+                previous.opt("body") === page.opt("body") && previous.originalSourceId() == page.originalSourceId() &&
+                previous.opt("folder") == page.opt("folder") &&
                 previous.optJSONArray("rows")?.optJSONObject(previous.optInt("selected", -1))?.opt("key") == row.opt("key"))) {
-            images.isVisible = payload?.missing == true
+            if (previous !== page) { formatPending?.cancel(); formatPending = null }
+            updateFormatAction()
+            images.isVisible = !showPlain && payload?.missing == true
             images.isEnabled = pending?.isActive != true
             return
         }
         reset()
+        updateFormatAction()
         val from = page.people("from").firstOrNull()
         val email = from?.label("address").orEmpty().ifBlank { row.label("address") }.trim()
         val name = from?.label("name").orEmpty().ifBlank { row.label("sender") }.trim()
@@ -255,17 +301,21 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         date.text = if (date.isVisible) timestamp(row.getLong("date")) else ""
         metadata.contentDescription = listOf(recipient.text, date.text, "Message details").filter { it.isNotEmpty() }.joinToString(", ")
         val rich = page.label("rich")
-        val body = rich.ifEmpty { page.label("body") }
+        renderBody(rich.ifEmpty { page.label("body") }, rich.isNotEmpty(), true)
+    }
+
+    private fun renderBody(body: String, rich: Boolean, hasHeaderPrefix: Boolean) {
+        imageAction?.isVisible = false
         // Short text goes straight to the native view, without starting Chromium.
-        if (rich.isEmpty() && body.length <= 8192) {
-            text.text = body.substringAfter("\n\n")
+        if (!rich && body.length <= 8192) {
+            text.text = if (hasHeaderPrefix) body.substringAfter("\n\n") else body
             plain.isVisible = true
             plain.scrollTo(0, 0)
             requestLayout()
             return
         }
         pending = ui.lifecycleScope.launch {
-            val source = withContext(Dispatchers.Default) { Payload.prepare(body, rich.isNotEmpty()) }
+            val source = withContext(Dispatchers.Default) { Payload.prepare(body, rich, hasHeaderPrefix) }
             payload = source
             val web = browser ?: createBrowser().also { browser = it; addView(it, 0) }
             web.alpha = 0f
@@ -304,6 +354,13 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     }
 
     private fun reset() {
+        formatPending?.cancel()
+        formatPending = null
+        showPlain = false
+        resetBody()
+    }
+
+    private fun resetBody() {
         pending?.cancel()
         pending = null
         document = null
@@ -319,6 +376,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     fun clear() {
         current = null
         imageAction = null
+        formatAction = null
         reset()
     }
 
@@ -333,9 +391,9 @@ private const val IMAGE = "<!--bm-image:"
 private data class Payload(val body: String, val start: Int, val rich: Boolean,
                            val markers: String, val images: String? = null, val missing: Boolean = markers.isNotEmpty()) {
     companion object {
-        fun prepare(body: String, rich: Boolean): Payload {
+        fun prepare(body: String, rich: Boolean, hasHeaderPrefix: Boolean): Payload {
             val separator = if (rich) "</p>" else "\n\n"
-            val boundary = body.indexOf(separator)
+            val boundary = if (hasHeaderPrefix) body.indexOf(separator) else -1
             val start = if (boundary < 0) 0 else boundary + separator.length
             val markers = if (!rich) "" else buildString {
                 var at = start
