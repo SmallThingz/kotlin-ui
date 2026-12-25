@@ -47,6 +47,10 @@ class NativeMessageItemView(
     private val onSelect: (Int) -> Unit,
     private val onStar: (Int) -> Unit,
     private val onSeen: (Int) -> Unit,
+    private val showAvatar: Boolean = true,
+    private val senderFirst: Boolean = false,
+    previewLines: Int = 2,
+    swipe: Boolean = true,
 ) : FrameLayout(context) {
     private enum class Row { SELECTED_PRIMARY, SELECTED_SURFACE, ACTIVE_SURFACE, UNREAD_SURFACE, PAGE }
     private var messageId = -1
@@ -65,8 +69,8 @@ class NativeMessageItemView(
     private var hasAttachments = false
     private val showCount get() = threadCount > 1
     private val showStar = true
-    private val showAvatar = true
-    private val shownLines = 2
+    private val previewLinesEnabled = previewLines > 0
+    private val shownLines = previewLines.coerceIn(1, 5)
     private val firstLineContentDescription get() = if (unread) "Unread, $subject" else null
     private fun statusIcon(): Int {
         val index = (if (answered) 1 else 0) or (if (forwarded) 2 else 0)
@@ -123,7 +127,7 @@ class NativeMessageItemView(
         )
         setOnClickListener { onOpen(messageId) }
         setOnLongClickListener { onSelect(messageId); true }
-        bindSwipe(this)
+        if (swipe) bindSwipe(this)
 
         // Product density is fixed compact; retain the classic 4dp/16dp padding.
         val row = LinearLayout(context).apply {
@@ -156,7 +160,7 @@ class NativeMessageItemView(
         }
         header.addView(status, LinearLayout.LayoutParams(dp(18), dp(20)).apply { marginEnd = dp(2) })
 
-        val firstText = subject
+        val firstText = if (senderFirst) sender else subject
         val firstSize = null
         header.addView(label(boldWhenUnread(firstText), firstSize, large = true).apply {
             id = R.id.message_list_first_line
@@ -283,7 +287,7 @@ class NativeMessageItemView(
         address = item.address
         sender = item.sender.ifBlank { address.ifBlank { "Unknown sender" } }
         subject = item.subject.ifBlank { "(No subject)" }
-        excerpt = item.preview
+        excerpt = if (previewLinesEnabled) item.preview else ""
         foregroundColor = ink(false)
         previewColor = ink(true)
         if (previousSurface != surface) {
@@ -299,7 +303,7 @@ class NativeMessageItemView(
             if (previousIcon != icon) setImageResource(icon)
             imageTintList = ColorStateList.valueOf(foregroundColor)
         }
-        val firstText = subject
+        val firstText = if (senderFirst) sender else subject
         val firstSize = null
         updateLabel(R.id.message_list_first_line, boldWhenUnread(firstText), firstSize).contentDescription = firstLineContentDescription
         updateLabel(
@@ -425,7 +429,7 @@ class NativeMessageItemView(
     }
 
     private fun previewText(): CharSequence {
-        return SpannableStringBuilder(boldWhenUnread(sender)).apply {
+        return SpannableStringBuilder(boldWhenUnread(if (senderFirst) subject else sender)).apply {
             val prefixLength = length
             if (excerpt.isNotEmpty()) append(" – ").append(excerpt)
             if (length > prefixLength) {
