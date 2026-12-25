@@ -81,6 +81,19 @@ class NativeMailToolbar @JvmOverloads constructor(
     private val textTargets = linkedMapOf<Int, NativeButtonTouchTarget>()
     private val actionViews = linkedMapOf<Int, View>()
     private var collapsedHeadingAction = View.NO_ID
+    private var mailboxActions = emptyList<Int>()
+    private var mailboxInlineCapacity = -1
+
+    /** Mailbox-only native allocation. AppCompat's screen-width heuristics do not
+     * know our retained native heading or its actual measured toolbar width. */
+    fun setMailboxActions(searchId: Int? = null, sortId: Int? = null) {
+        val next = listOfNotNull(searchId, sortId)
+        if (mailboxActions == next) return
+        mailboxActions = next
+        mailboxInlineCapacity = -1
+        hideOverflowMenu()
+        scheduleRefresh()
+    }
     private var presentedIds = emptySet<Int>()
     private var presentedActionOrder = emptyList<Int>()
     private val titleLabel = label(NativeTypographyRole.TITLE_LARGE)
@@ -276,9 +289,17 @@ class NativeMailToolbar @JvmOverloads constructor(
     private fun visibleItems(menu: Menu): List<MenuItem> =
         (0 until menu.size()).map(menu::getItem).filter { it.isVisible }
 
-    private fun allocatedItems(model: Menu, visible: List<MenuItem>): List<MenuItem> =
-        ((model as? MenuBuilder)?.actionItems?.filter { it.isVisible } ?: visible.filter { it.icon != null })
-            .filter { it.itemId != collapsedHeadingAction && (it.actionView == null || it.actionView is NativeSearchView) }
+    private fun allocatedItems(model: Menu, visible: List<MenuItem>): List<MenuItem> {
+        val allocated = if (mailboxActions.isNotEmpty()) {
+            // Search precedes Sort, Settings remains in the distinct overflow.
+            // At genuinely narrow widths spill the later action first; do not
+            // duplicate inline items in the overflow's retained exclusion set.
+            mailboxActions.take(mailboxInlineCapacity.coerceAtLeast(0)).mapNotNull { id ->
+                visible.firstOrNull { it.itemId == id }
+            }
+        } else (model as? MenuBuilder)?.actionItems?.filter { it.isVisible } ?: visible.filter { it.icon != null }
+        return allocated.filter { it.itemId != collapsedHeadingAction && (it.actionView == null || it.actionView is NativeSearchView) }
+    }
 
     /** AppCompat may also mutate an existing item before its posted presentation catches up. */
     private class RenderedCommand(item: MenuItem, private val actionOrder: List<Int>) {
@@ -483,11 +504,9 @@ class NativeMailToolbar @JvmOverloads constructor(
             R.id.select_all -> R.string.selected_message_actions_title
             else -> androidx.appcompat.R.string.abc_action_menu_overflow_description
         }
-        val icon = if (trailingCommand == View.NO_ID) {
-            overflowIcon ?: ContextCompat.getDrawable(context, androidx.appcompat.R.drawable.abc_ic_menu_overflow_material)
-        } else {
-            ContextCompat.getDrawable(context, R.drawable.ic_filter_list)
-        }
+        // The actual sort action owns the filter-list glyph. Overflow is
+        // a distinct three-dot menu in both mailbox and selection modes.
+        val icon = overflowIcon ?: ContextCompat.getDrawable(context, androidx.appcompat.R.drawable.abc_ic_menu_overflow_material)
         overflow.bindStyle(ui.appearance.toolbars.action)
         glyph(overflow, icon)
         describe(overflow, context.getString(description))
@@ -687,6 +706,21 @@ class NativeMailToolbar @JvmOverloads constructor(
         hideModelRenderers()
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val innerWidth = (width - paddingLeft - paddingRight).coerceAtLeast(0)
+        if (mailboxActions.isNotEmpty() && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            val actionStyle = ui.appearance.toolbars.action
+            val density = ui.textDensity.density
+            val slot = (maxOf(actionStyle.sizeDp, actionStyle.minimumTargetDp) * density).roundToInt().coerceAtLeast(1)
+            val heading = (64f * density).roundToInt()
+            val available = innerWidth - native.paddingLeft - native.paddingRight - heading
+            // Reserve one overflow slot and the actual navigation slot, and
+            // protect the weighted folder heading even in split-screen.
+            val capacity = (available / slot - 1 - (if (navigationIcon != null) 1 else 0)).coerceIn(0, mailboxActions.size)
+            if (mailboxInlineCapacity != capacity) {
+                mailboxInlineCapacity = capacity
+                hideOverflowMenu()
+                refreshMenu()
+            }
+        }
         val priority = callerHeading as? ToolbarHeadingSpace
         val compactId = if (priority != null && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
             // Reserve the existing navigation, optional inline action, and overflow slots.

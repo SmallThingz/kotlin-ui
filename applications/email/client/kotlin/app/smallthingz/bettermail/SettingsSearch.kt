@@ -110,7 +110,7 @@ internal class SettingsSearch(private val ui: MainActivity, private val body: Li
                 group.addRow(it, NativeGroupLayout.LayoutParams(-1, -2).apply { dividerTop = index > 0 })
             }
             row.bind(result.title, result.detail, onClick = {
-                if (active && body.isAttachedToWindow && !ui.model.busy.value) {
+                if (active && body.isAttachedToWindow) {
                     if (query.isEmpty()) result.open()
                     else if (collapse()) {
                         history.remember(query)

@@ -2,6 +2,8 @@ package app.smallthingz.bettermail
 
 import smallthingz.ui.email.ReaderHeaderActions
 import smallthingz.ui.email.ReaderSourceJob
+import smallthingz.ui.email.ReaderPrintAdmission
+import smallthingz.ui.email.RendererLease
 import android.content.Intent
 import android.text.TextUtils
 import android.text.format.DateUtils
@@ -15,6 +17,7 @@ import java.io.SequenceInputStream
 import java.util.Enumeration
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -62,15 +65,15 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             true
         }
     }
-    private val recipient = label(13f, 17f).apply { ellipsize = TextUtils.TruncateAt.END }
-    private val date = label(13f, 17f)
+    private val recipient = label(13f, 17f).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+    private val date = label(13f, 17f).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
     private val metadata = LinearLayout(ui).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         background = controls.background()
         setOnClickListener { details() }
         setPaddingRelative(0, dp(2), 0, dp(3))
-        addView(recipient, LinearLayout.LayoutParams(-2, -2, 1f))
+        addView(recipient, LinearLayout.LayoutParams(0, -2, 1f))
         addView(date, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
     }
     private val density = resources.displayMetrics.density
@@ -99,6 +102,12 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private fun activePage() = current?.takeIf {
         ui.model.reading && ui.model.page.value === it && !ui.model.busy.value && ui.editor == null &&
             !ui.inPage && isShown && ui.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    }
+
+    fun printAdmission(page: JSONObject): (() -> Boolean)? {
+        if (activePage() !== page) return null
+        val receipt = ReaderPrintAdmission(page, viewEpoch)
+        return { receipt.admits(activePage(), viewEpoch) }
     }
 
     private fun forward(page: JSONObject) {
@@ -183,7 +192,8 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         setOnScrollChangeListener { _, _, y, _, _ -> header.translationY = -y.toFloat() }
     }
 
-    private var browser: WebView? = null
+    private val browserLease = RendererLease<WebView>()
+    private val browser get() = browserLease.current
     private fun createBrowser() = WebView(ui).apply {
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
@@ -199,10 +209,11 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             textZoom = (resources.configuration.fontScale * ui.mailSettings.fontPercent).toInt()
         }
         setOnScrollChangeListener { _, _, y, _, _ ->
-            if (isVisible && alpha > 0f) header.translationY = -y.toFloat()
+            if (browser === this && isVisible && alpha > 0f) header.translationY = -y.toFloat()
         }
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (browser !== view) return true
                 if (request.hasGesture() && request.url.scheme in listOf("http", "https")) {
                     MailSheet(ui).setTitle("Open link?").setMessage(request.url.toString())
                         .setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
@@ -220,14 +231,42 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             }
 
             override fun onPageCommitVisible(view: WebView, url: String?) {
-                if (url == null || document?.url != url) return
+                if (browser !== view || url == null || document?.url != url) return
                 view.alpha = 1f
                 view.scrollTo(0, restoreOffset)
                 header.translationY = -view.scrollY.toFloat()
             }
             override fun onPageFinished(view: WebView, url: String?) {
+                if (browser !== view) return
                 if (view.alpha == 0f) onPageCommitVisible(view, url)
                 if (document?.url == url) view.clearHistory()
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // A late callback must never touch an independent replacement.
+                val lost = browserLease.take(view) ?: return true
+                val displaying = payload != null && !plain.isVisible
+                if (displaying) {
+                    pending?.cancel()
+                    pending = null
+                    document = null
+                    payload = null
+                    documentInset = -1
+                    restoreOffset = 0
+                    imageAction?.isVisible = false
+                }
+                removeView(lost)
+                lost.destroy()
+                if (displaying) {
+                    header.translationY = 0f
+                    text.text = if (!showPlain && current?.originalSourceId() != null && formatAction != null)
+                        "Message display stopped. Show plain text or reopen the message to retry."
+                    else "Message display stopped. Reopen the message to retry."
+                    plain.isVisible = true
+                    plain.scrollTo(0, 0)
+                    requestLayout()
+                }
+                return true
             }
         }
     }
@@ -365,7 +404,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         pending = ui.lifecycleScope.launch {
             val source = withContext(Dispatchers.Default) { Payload.prepare(body, rich, hasHeaderPrefix) }
             payload = source
-            val web = browser ?: createBrowser().also { browser = it; addView(it, 0) }
+            val web = browser ?: createBrowser().also { browserLease.admit(it); addView(it, 0) }
             web.alpha = 0f
             web.isVisible = true
             requestLayout()
@@ -445,8 +484,9 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     }
 
     fun destroy() {
+        val old = browser?.let(browserLease::take)
         clear()
-        browser?.let { removeView(it); it.destroy() }
+        old?.let { removeView(it); it.destroy() }
     }
 }
 
