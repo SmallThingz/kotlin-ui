@@ -220,7 +220,14 @@ class MainActivity : AppCompatActivity() {
         model.start(intent.data?.takeIf { it.scheme.equals("mailto", true) }?.toString())
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch { model.page.collect { if (!it.optBoolean("warmed")) rows.selection.clear(); render() } }
+                launch { model.page.collect {
+                    // The model's current explicit refresh receipt allows
+                    // the projection to rebind exact keys, never old IDs.
+                    if (it === model.page.value) {
+                        if (!it.optBoolean("warmed") && model.refreshSelectionOrigin(it) == null) rows.selection.clear()
+                        render()
+                    }
+                } }
                 launch { model.accounts.collect { render() } }
                 launch { model.accountCounts.collect { drawer.refreshAccountCounts() } }
                 launch { model.localDraftBusy.collect { busy -> editor?.enable(!busy) } }
@@ -314,8 +321,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshListProjection() {
         val labels = model.accounts.value.map { it.substringBefore(" · ") }
-        if (rows.projection.update(model.page.value, model.filter, labels, rows.selection,
-                orderKey = mailSettings.pageOrder, order = { orderMailPage(it, mailSettings.pageOrder) }))
+        val page = model.page.value
+        if (rows.projection.update(page, model.filter, labels, rows.selection,
+                orderKey = mailSettings.pageOrder, refreshOrigin = model.refreshSelectionOrigin(page),
+                order = { orderMailPage(it, mailSettings.pageOrder) }))
             rows.notifyDataSetChanged()
     }
 
