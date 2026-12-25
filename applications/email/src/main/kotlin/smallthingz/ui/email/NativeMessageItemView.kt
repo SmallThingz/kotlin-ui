@@ -51,6 +51,7 @@ class NativeMessageItemView(
     private val senderFirst: Boolean = false,
     previewLines: Int = 2,
     swipe: Boolean = true,
+    val unified: Boolean = false,
 ) : FrameLayout(context) {
     private enum class Row { SELECTED_PRIMARY, SELECTED_SURFACE, ACTIVE_SURFACE, UNREAD_SURFACE, PAGE }
     private var messageId = -1
@@ -69,9 +70,13 @@ class NativeMessageItemView(
     private var hasAttachments = false
     private val showCount get() = threadCount > 1
     private val showStar = true
+    private val accountLabel = if (unified) NativeText(context, colors.pageControls, NativeTextStyle(12f, 16f)).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.MIDDLE
+    } else null
     private val previewLinesEnabled = previewLines > 0
     private val shownLines = previewLines.coerceIn(1, 5)
-    private val firstLineContentDescription get() = if (unread) "Unread, $subject" else null
+    private val firstLineContentDescription get() = if (unread) "unread, ${if (senderFirst) sender else subject}" else null
     private fun statusIcon(): Int {
         val index = (if (answered) 1 else 0) or (if (forwarded) 2 else 0)
         return when (index) {
@@ -126,7 +131,7 @@ class NativeMessageItemView(
             GradientDrawable().apply { setColor(Color.WHITE) },
         )
         setOnClickListener { onOpen(messageId) }
-        setOnLongClickListener { onSelect(messageId); true }
+        if (!unified) setOnLongClickListener { onSelect(messageId); true }
         if (swipe) bindSwipe(this)
 
         // Product density is fixed compact; retain the classic 4dp/16dp padding.
@@ -144,6 +149,7 @@ class NativeMessageItemView(
 
         val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         row.addView(content, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        accountLabel?.let { content.addView(it, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT) }
         content.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         header.addView(View(context).apply {
             id = R.id.message_list_account_indicator
@@ -205,7 +211,7 @@ class NativeMessageItemView(
         secondLine.addView(favourite, LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(4) })
 
         actionTarget(
-            R.id.message_list_avatar, showAvatar, selectedRow,
+            R.id.message_list_avatar, showAvatar && !unified, selectedRow,
             context.getString(if (selectedRow) R.string.swipe_action_deselect else R.string.swipe_action_select),
             { onSelect(messageId) }, widthDp = 72, atStart = true,
         )
@@ -238,7 +244,7 @@ class NativeMessageItemView(
                 row.cancelLongPress()
                 row.isPressed = false
                 dx = offset
-                row.translationX = dx.coerceIn(-dp(88).toFloat(), dp(88).toFloat())
+                row.translationX = dx.coerceIn(-dp(88).toFloat(), if (unified) 0f else dp(88).toFloat())
                 return true
             }
         }).apply { setIsLongpressEnabled(false) }
@@ -249,7 +255,7 @@ class NativeMessageItemView(
                 view.animate().translationX(0f).setDuration(150).start()
                 if (e.actionMasked == android.view.MotionEvent.ACTION_UP) {
                     if (dx <= -dp(56)) onSeen(messageId)
-                    else if (dx >= dp(56)) onSelect(messageId)
+                    else if (!unified && dx >= dp(56)) onSelect(messageId)
                 }
                 dx = 0f
             }
@@ -261,7 +267,7 @@ class NativeMessageItemView(
     data class Message(
         val id: Int, val subject: String, val sender: String, val address: String, val preview: String,
         val read: Boolean, val star: Boolean, val active: Boolean = false, val answered: Boolean = false,
-        val forwarded: Boolean = false, val attachments: Boolean = false, val threadCount: Int = 0,
+        val forwarded: Boolean = false, val attachments: Boolean = false, val threadCount: Int = 0, val account: String = "",
     )
 
     fun bind(item: Message, selected: Boolean, date: String) {
@@ -275,7 +281,7 @@ class NativeMessageItemView(
         val previousIcon = statusIcon()
         val previousStar = filledStar
         messageId = id
-        selectedRow = selected
+        selectedRow = selected && !unified
         unread = !item.read
         activeRow = item.active
         filledStar = item.star
@@ -283,6 +289,11 @@ class NativeMessageItemView(
         forwarded = item.forwarded
         threadCount = item.threadCount
         hasAttachments = item.attachments
+        accountLabel?.apply {
+            val (fill, ink) = accountTone(item.account)
+            text = item.account
+            setTextColor(if (Color.luminance(colors.surface) < 0.4) fill else ink)
+        }
         stamp = date
         address = item.address
         sender = item.sender.ifBlank { address.ifBlank { "Unknown sender" } }
@@ -329,7 +340,7 @@ class NativeMessageItemView(
             isSelected = filledStar
             visibility = if (showStar) VISIBLE else GONE
         }
-        updateAction(R.id.message_list_avatar, showAvatar, selectedRow,
+        updateAction(R.id.message_list_avatar, showAvatar && !unified, selectedRow,
             context.getString(if (selectedRow) R.string.swipe_action_deselect else R.string.swipe_action_select))
         updateAction(R.id.message_list_star, showStar, filledStar,
             context.getString(if (filledStar) R.string.swipe_action_remove_star else R.string.swipe_action_add_star))
@@ -442,13 +453,29 @@ class NativeMessageItemView(
     private fun updateAvatar() {
         val frame = findViewById<MessageAvatarFrame>(R.id.message_list_avatar_graphic)
         frame.isSelected = selectedRow
-        val hash = address.ifBlank { sender }.lowercase().hashCode() and Int.MAX_VALUE
-        val color = backgrounds[hash % backgrounds.size]
-        frame.bindSurface(colors.pageControls, if (selectedRow) colors.secondaryContainer else color, palette.accent, 0)
-        frame.findViewById<View>(R.id.message_list_selected).visibility = if (selectedRow) VISIBLE else GONE
+        if (!showAvatar) return
+        val missing = address.isBlank()
+        val fill = when {
+            selectedRow -> colors.secondaryContainer
+            missing -> (palette.accent and 0x00ffffff) or 0x26000000
+            else -> {
+                // Address.hashCode includes the optional personal name; the engine
+                // displays the address itself when the message has no name.
+                val personal = sender.takeUnless { it == address }
+                val hash = (31 * address.hashCode() + personal.hashCode()) and Int.MAX_VALUE
+                backgrounds[hash % backgrounds.size]
+            }
+        }
+        frame.bindSurface(colors.pageControls, fill, palette.accent, if (missing && !selectedRow) dp(1) else 0)
+        frame.findViewById<ImageView>(R.id.message_list_selected).apply {
+            visibility = if (selectedRow || missing) VISIBLE else GONE
+            imageTintList = ColorStateList.valueOf(if (selectedRow) colors.onSecondaryContainer else foregroundColor)
+            val inset = if (selectedRow) dp(4) else 0
+            setPadding(inset, inset, inset, inset)
+        }
         frame.findViewById<ContactLetter>(R.id.message_list_avatar_image).apply {
-            visibility = if (selectedRow) GONE else VISIBLE
-            if (!selectedRow) bind(sender, color)
+            visibility = if (selectedRow || missing) GONE else VISIBLE
+            if (!selectedRow && !missing) bind(sender, fill)
         }
     }
 

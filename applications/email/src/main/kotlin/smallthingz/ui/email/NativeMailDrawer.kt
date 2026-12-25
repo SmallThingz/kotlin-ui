@@ -7,7 +7,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
-import androidx.core.graphics.ColorUtils
 import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
@@ -20,8 +19,28 @@ import smallthingz.ui.components.NativeDropdownChoicePresentation
 import smallthingz.ui.components.NativeDropdownFooter
 import smallthingz.ui.components.NativeDropdownOptionContent
 import smallthingz.ui.components.NativeSurfaceStyle
+import java.text.BreakIterator
 import java.text.NumberFormat
 import kotlin.math.roundToInt
+
+private val accountTones = listOf(
+    0xffD4E6FF.toInt() to 0xff204E82.toInt(),
+    0xffD0EFEA.toInt() to 0xff145A53.toInt(),
+    0xffFBE2CB.toInt() to 0xff7C421C.toInt(),
+    0xffE6DEFA.toInt() to 0xff513B82.toInt(),
+    0xffF9DCE5.toInt() to 0xff80314F.toInt(),
+    0xffD9EDD1.toInt() to 0xff335F2A.toInt(),
+    0xffF7E9BE.toInt() to 0xff675011.toInt(),
+    0xffD3EDF9.toInt() to 0xff1B546D.toInt(),
+    0xffF3DEF7.toInt() to 0xff6B3872.toInt(),
+    0xffFADDD6.toInt() to 0xff843E30.toInt(),
+    0xffE4E6FB.toInt() to 0xff3D4682.toInt(),
+    0xffDCE9DF.toInt() to 0xff345942.toInt(),
+)
+
+// Same normalized UTF-16 hash and tone pairs as the desktop account action.
+internal fun accountTone(email: String) =
+    accountTones[(email.trim().lowercase().hashCode() and Int.MAX_VALUE) % accountTones.size]
 
 /** The account action and folder heading each own their existing toolbar anchor. */
 class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
@@ -42,26 +61,39 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
         }
         if (presented != user) {
             presented = user
-            toolbar.setNavigationAvatar(user?.takeIf { it.isNotBlank() }?.let { avatar(it, false) })
+            toolbar.setNavigationAvatar(when {
+                user.isNullOrBlank() -> null
+                user == "Unified inbox" -> icon(R.drawable.ic_group).apply {
+                    val side = (48f * resources.displayMetrics.density).roundToInt()
+                    layoutParams = FrameLayout.LayoutParams(side, side)
+                }
+                else -> avatar(user, false)
+            })
         }
         if (chooseFolder == null) folderAnchor.unbind() else folderAnchor.bind()
         toolbar.setFolderClickListener(chooseFolder)
     }
 
     fun accounts(labels: List<String>, selected: Int, unread: Int,
-                 add: () -> Unit, forget: () -> Unit, select: (Int) -> Unit) {
+                 add: () -> Unit, unified: () -> Unit, select: (Int) -> Unit) {
         close()
         val chooser = if (toolbar.navigationAnchor.isShown) accountMenu else fallbackMenu
-        val remove = labels.size
-        chooser.show(DropdownContent("Account list", selected, (0..remove).toList()) { i ->
-            if (i == remove) "Forget account" else labels[i]
+        val users = labels.map { it.substringBefore(" · ") }
+        val duplicate = users.groupingBy { it }.eachCount()
+        val all = labels.size
+        chooser.show(DropdownContent("Account list", selected, (0..all).toList()) { i ->
+            when {
+                i == all -> "Unified inbox"
+                labels[i].endsWith(" · Sign in") || duplicate[users[i]] != 1 -> labels[i]
+                else -> users[i]
+            }
         }, NativeDropdownChoicePresentation(minimumWidthDp = 280, optionContent = { i, previous ->
-            if (i == remove) option(previous?.leading ?: icon(R.drawable.ic_delete), 0, previous)
-            else option(previous?.leading ?: avatar(labels[i].substringBefore(" · "), true), if (i == selected) unread else 0, previous)
+            if (i == all) option(previous?.leading ?: icon(R.drawable.ic_group), if (i == selected) unread else 0, previous)
+            else option(previous?.leading ?: avatar(users[i], true), if (i == selected) unread else 0, previous)
         }, footer = NativeDropdownFooter("Add account", { icon(R.drawable.ic_person_add) }) {
             if (chooser.admitsInput()) add()
         }), showSelectionMark = false) { i ->
-            if (i == remove) forget() else select(i)
+            if (i == all) unified() else select(i)
         }
     }
 
@@ -101,33 +133,33 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
         else -> R.drawable.ic_folder
     }
 
+    // Match DefaultAvatarMonogramCreator for both toolbar and compact account choices.
+    private fun monogram(user: String): String {
+        val name = user.replace(" ", "").ifEmpty { "XX" }
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(name)
+        val end = iterator.next(2)
+        return (if (end == BreakIterator.DONE) name else name.substring(0, end)).uppercase()
+    }
+
     private fun avatar(user: String, compact: Boolean): View {
         val density = context.resources.displayMetrics.density
         val diameter = ((if (compact) 24 else 48) * density).roundToInt()
-        val color = when ((user.hashCode() and Int.MAX_VALUE) % 3) {
-            1 -> colors.secondary
-            2 -> colors.tertiary
-            else -> colors.primary
-        }
-        val fill = ColorUtils.compositeColors(ColorUtils.setAlphaComponent(color, 51), colors.raised)
+        val (fill, ink) = accountTone(user)
         return TextView(context).apply {
             layoutParams = FrameLayout.LayoutParams(diameter, diameter)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(fill)
-                setStroke((density * if (compact) 1f else 2f).roundToInt(), color)
+                setStroke(density.roundToInt(), (ink and 0xffffff) or 0x28000000)
             }
             gravity = Gravity.CENTER
             includeFontPadding = false
             textSize = if (compact) 11f else 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             letterSpacing = 0.2f / 16f
-            text = user.take(1).uppercase()
-            setTextColor(when {
-                ColorUtils.calculateContrast(color, fill) >= 4.5 -> color
-                ColorUtils.calculateContrast(Color.BLACK, fill) >= ColorUtils.calculateContrast(Color.WHITE, fill) -> Color.BLACK
-                else -> Color.WHITE
-            })
+            text = monogram(user)
+            setTextColor(ink)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
     }
