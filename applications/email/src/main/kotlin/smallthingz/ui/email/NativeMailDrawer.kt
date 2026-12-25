@@ -6,6 +6,7 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.AccessibilityDelegateCompat
 import androidx.core.view.ViewCompat
@@ -42,6 +43,9 @@ private val accountTones = listOf(
 internal fun accountTone(email: String) =
     accountTones[(email.trim().lowercase().hashCode() and Int.MAX_VALUE) % accountTones.size]
 
+/** Nullable values mean the server has not verified that account count. */
+data class MailAccountCounts(val unread: Long? = null, val starred: Long? = null, val observedAtMillis: Long? = null)
+
 /** The account action and folder heading each own their existing toolbar anchor. */
 class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
     private val context = toolbar.context
@@ -53,8 +57,11 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
     private val accountAnchor = HomeMenuAnchor(toolbar.accountAccessibilityAnchor) { accountMenu.isShowing }
     private val folderAnchor = HomeMenuAnchor(toolbar.folderAnchor) { folderMenu.isShowing }
     private var presented: String? = null
+    private val folderPage = MailFolderPageScope()
 
-    fun bind(user: String?, chooseFolder: (() -> Unit)?) {
+    fun bind(user: String?, chooseFolder: (() -> Unit)?, page: Any? = null) {
+        val scopedChoice = chooseFolder.takeIf { page != null }
+        if (folderPage.bind(page.takeIf { scopedChoice != null })) folderMenu.close()
         if (user.isNullOrBlank()) accountAnchor.unbind() else {
             accountAnchor.bind()
             accountAnchor.setSelection(user)
@@ -70,11 +77,11 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
                 else -> avatar(user, false)
             })
         }
-        if (chooseFolder == null) folderAnchor.unbind() else folderAnchor.bind()
-        toolbar.setFolderClickListener(chooseFolder)
+        if (scopedChoice == null) folderAnchor.unbind() else folderAnchor.bind()
+        toolbar.setFolderClickListener(scopedChoice)
     }
 
-    fun accounts(labels: List<String>, selected: Int, unread: Int,
+    fun accounts(labels: List<String>, selected: Int, counts: (Int) -> MailAccountCounts,
                  add: () -> Unit, unified: () -> Unit, select: (Int) -> Unit) {
         close()
         val chooser = if (toolbar.navigationAnchor.isShown) accountMenu else fallbackMenu
@@ -88,8 +95,8 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
                 else -> users[i]
             }
         }, NativeDropdownChoicePresentation(minimumWidthDp = 280, alignLeadingToAnchor = chooser === accountMenu, optionContent = { i, previous ->
-            if (i == all) option(previous?.leading ?: icon(R.drawable.ic_group), if (i == selected) unread else 0, previous)
-            else option(previous?.leading ?: avatar(users[i], true), if (i == selected) unread else 0, previous)
+            if (i == all) accountOption(previous?.leading ?: icon(R.drawable.ic_group), counts(i), previous)
+            else accountOption(previous?.leading ?: avatar(users[i], true), counts(i), previous)
         }, footer = NativeDropdownFooter("Add account", { icon(R.drawable.ic_person_add) }) {
             if (chooser.admitsInput()) add()
         }), showSelectionMark = false) { i ->
@@ -97,13 +104,50 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
         }
     }
 
-    fun folders(labels: List<String>, selected: Int, unread: (Int) -> Int, select: (Int) -> Unit) {
+    fun refreshAccountCounts() {
+        accountMenu.refresh()
+        fallbackMenu.refresh()
+    }
+
+    private fun accountOption(leading: View, counts: MailAccountCounts, previous: NativeDropdownOptionContent?): NativeDropdownOptionContent {
+        fun badge() = NativeBadge(context, colors.pageControls,
+            NativeBadgeStyle(surface = NativeSurfaceStyle(Color.TRANSPARENT), iconSizeDp = 12f,
+                horizontalPaddingDp = 0f, verticalPaddingDp = 0f, singleLine = true))
+        val row = (previous?.trailing as? LinearLayout)?.takeIf {
+            it.childCount == 2 && it.getChildAt(0) is NativeBadge && it.getChildAt(1) is NativeBadge
+        } ?: LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            isBaselineAligned = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(badge(), LinearLayout.LayoutParams(-2, -2))
+            addView(badge(), LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = (8f * resources.displayMetrics.density).roundToInt()
+            })
+        }
+        fun visible(value: Long?) = value?.takeIf { it >= 0 }?.let { numbers.format(it) } ?: "—"
+        (row.getChildAt(0) as NativeBadge).setContent(context.getDrawable(R.drawable.ic_mark_email_unread), visible(counts.unread))
+        (row.getChildAt(1) as NativeBadge).setContent(context.getDrawable(R.drawable.message_list_star_filled), visible(counts.starred))
+        val unread = counts.unread?.takeIf { it >= 0 }?.let { "${numbers.format(it)} Inbox unread" } ?: "Inbox unread count unavailable"
+        val starred = counts.starred?.takeIf { it >= 0 }?.let { "${numbers.format(it)} starred" } ?: "Starred count unavailable"
+        val observed = counts.observedAtMillis?.takeIf { it > 0 }?.let {
+            android.text.format.DateUtils.formatDateTime(context, it,
+                android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_SHOW_TIME)
+        }
+        val description = if (observed == null) "$unread, $starred" else "$unread, $starred, last checked $observed"
+        return NativeDropdownOptionContent(leading, row, description)
+    }
+
+    fun admitsFolderPage(opened: Any, live: Any?): Boolean = folderPage.admits(opened, live)
+
+    fun folders(page: Any, labels: List<String>, selected: Int, unread: (Int) -> Int, select: (Int) -> Unit) {
+        if (!folderPage.admits(page, page)) return
         close()
         folderMenu.show(DropdownContent(context.getString(R.string.choose_folder_title), selected,
             labels.indices.toList()) { labels[it] },
             NativeDropdownChoicePresentation(minimumWidthDp = 280, optionContent = { i, previous ->
                 option(previous?.leading ?: icon(folderIcon(labels[i])), unread(i), previous)
-            })) { if (it != selected) select(it) }
+            })) { if (it != selected && folderPage.admits(page, page)) select(it) }
     }
 
     private fun option(leading: View, unread: Int, previous: NativeDropdownOptionContent?): NativeDropdownOptionContent {

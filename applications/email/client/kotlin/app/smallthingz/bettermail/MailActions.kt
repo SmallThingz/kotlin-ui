@@ -26,7 +26,7 @@ internal class MailActions(
 
     private fun valid(): Boolean {
         val live = model.page.value
-        if (!model.busy.value && user == model.activeUser && host == model.activeHost &&
+        if (user == model.activeUser && host == model.activeHost &&
             (live === page || (live.optBoolean("warmed") && live.opt("folder") == page.opt("folder") &&
                 live.getJSONArray("folders").objects().map { it.opt("key") } == folders.map { it.opt("key") } &&
                 live.getJSONArray("rows").objects().map { it.opt("key") } ==
