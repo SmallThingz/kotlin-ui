@@ -368,6 +368,10 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         }
         popup = builder.setOnDismissListener { group?.close() }.setPositiveButton("Send") { _, _ ->
             if (current() && !model.busy.value && !model.localDraftBusy.value && loading == null) {
+                if (localReceipt() == null && localSaveUncertain()) {
+                    failure("Local draft save unconfirmed. Save again or reopen Local drafts before sending.")
+                    return@setPositiveButton
+                }
                 val submit = {
                     uncertain = true
                     enable(false)
