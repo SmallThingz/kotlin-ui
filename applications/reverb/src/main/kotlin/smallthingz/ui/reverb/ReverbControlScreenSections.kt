@@ -2,8 +2,10 @@ package smallthingz.ui.reverb
 
 import android.content.Context
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.components.NativeGroupSurfaceRecipe
@@ -11,6 +13,8 @@ import smallthingz.ui.components.NativeInputGate
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextRole
+import smallthingz.ui.components.NativeTextField
+import smallthingz.ui.components.NativeToggleRow
 import smallthingz.ui.components.nativeTextStyle
 import smallthingz.ui.reverb.settings.settingsSectionTitle
 import smallthingz.ui.text.NativeTypographyRole
@@ -79,6 +83,45 @@ class ReverbControlScreenSections(private val context: Context, environment: Rev
             setPaddingRelative(dp(spacing.sideInsetDp), 0, dp(spacing.sideInsetDp), dp(spacing.stackedGapDp))
         }
         return ReverbControlScreenController(column().apply { addView(group().apply { row(body) }, row()) }, body)
+    }
+
+    /** Actual bridge connection form with secure native editor flags and retained control handles.
+     * Host alone owns credential values, validation, persistence and all operation callbacks. */
+    fun bridgeController(editorTheme: ReverbTheme, originLabel: String, pairingLabel: String,
+        rememberLabel: String, connectLabel: String, forgetLabel: String,
+        onRemember: (Boolean) -> Unit, onConnect: () -> Unit, onForget: () -> Unit): ReverbControlBridgeController {
+        val widgets = ReverbApplicationWidgets(context, editorTheme)
+        val controller = controller()
+        val fields = ReverbColumn(context)
+        fun editor(label: String, password: Boolean) = widgets.input().apply {
+            setSingleLine()
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            inputType = InputType.TYPE_CLASS_TEXT or (if (password) InputType.TYPE_TEXT_VARIATION_PASSWORD
+                else InputType.TYPE_TEXT_VARIATION_URI)
+            if (id == View.NO_ID) id = View.generateViewId()
+            imeOptions = (if (password) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NEXT) or
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            fields.addView(widgets.labeledInput(label, this))
+        }
+        val origin = editor(originLabel, false)
+        val secret = editor(pairingLabel, true)
+        origin.nextFocusForwardId = secret.id
+        val remember = widgets.toggle(rememberLabel, onRemember)
+        val connect = action(connectLabel, primary = true, onClick = onConnect).apply {
+            filterTouchesWhenObscured = true
+        }
+        fields.addView(connect)
+        val note = widgets.text(secondary = true).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val forget = action(forgetLabel, onClick = onForget).apply { filterTouchesWhenObscured = true }
+        controller.content.addView(fields)
+        controller.content.addView(remember)
+        controller.content.addView(note)
+        controller.content.addView(forget)
+        return ReverbControlBridgeController(controller.view, controller.content, fields, origin,
+            secret, remember, connect, note, forget)
     }
 
     fun exports(label: String): ReverbControlScreenExports {
@@ -171,3 +214,15 @@ class ReverbControlScreenConnectionBody internal constructor(
 class ReverbControlScreenController internal constructor(val view: View, val content: LinearLayout)
 class ReverbControlScreenExports internal constructor(val view: View, val rows: NativeGroupLayout)
 class ReverbControlScreenBrowser internal constructor(val view: View, val installedSettings: View)
+
+class ReverbControlBridgeController internal constructor(
+    val view: View,
+    val content: LinearLayout,
+    val fields: LinearLayout,
+    val origin: NativeTextField,
+    val secret: NativeTextField,
+    val remember: NativeToggleRow,
+    val connect: NativeMaterialButtonView,
+    val note: NativeText,
+    val forget: NativeMaterialButtonView,
+)
