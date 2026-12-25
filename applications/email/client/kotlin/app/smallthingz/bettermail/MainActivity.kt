@@ -177,6 +177,7 @@ class MainActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { model.page.collect { if (!it.optBoolean("warmed")) rows.selection.clear(); render() } }
                 launch { model.accounts.collect { render() } }
+                launch { model.localDraftBusy.collect { busy -> editor?.enable(!busy && !model.busy.value) } }
                 launch { model.busy.collect { busy ->
                     if (busy && progressSlot.childCount == 0) progressSlot.addView(progress, -1, -1)
                     else if (!busy) progressSlot.removeAllViews()
@@ -226,6 +227,10 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun handle(event: JSONObject) {
         when {
+            event.has("localDraftClosed") -> {
+                if (model.draft == null) editor?.close()
+                notice(event.getString("localDraftClosed"))
+            }
             event.has("error") -> editor?.failure(event.getString("error")) ?: notice(event.getString("error"))
             event.has("authorize") -> {
                 authorizing = true
@@ -237,7 +242,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             event.has("editor") -> editor = Composer(this, event.getJSONObject("editor"))
-            event.optBoolean("sent") -> { editor?.close(); notice("Accepted by SMTP server") }
+            event.optBoolean("sent") -> editor?.completeSend() ?: notice("Accepted by SMTP server")
         }
     }
 
@@ -454,6 +459,8 @@ class MainActivity : AppCompatActivity() {
                         if (model.page.value === page) model.send("read", stars[it].getInt("id"))
                     }
                 }
+                if (!unified && page.optJSONObject("draftOwner") != null)
+                    action("Local drafts") { showLocalDrafts(page.getJSONObject("draftOwner")) }
                 action(if (unified) "Sync all accounts" else "Refresh",
                     if (resources.configuration.screenWidthDp < 300) null else Glyph.Loop) { refresh() }
                 if (page.optBoolean("newer")) action("Newer") { model.send("newer") }
@@ -635,7 +642,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         drawer.close()
-        editor?.retain()
+        editor?.persistOnStop()
         super.onStop()
     }
 

@@ -35,7 +35,9 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
     }
     private val model = ui.model
     private val owner = model.activeHost to model.activeUser
-    private fun current() = ui.editor === this && owner == (model.activeHost to model.activeUser)
+    private val localOwner = model.page.value.optJSONObject("draftOwner")
+    private var released = false
+    private fun current() = !released && ui.editor === this && owner == (model.activeHost to model.activeUser)
     private var warnedSubject = draft.optBoolean("warnedSubject")
     private var uncertain = draft.optBoolean("uncertain")
     private var loading: Job? = null
@@ -99,19 +101,26 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             })
             addView(fileRows)
         }
+        if (localOwner != null) column.addView(NativeSettingsRow(ui, ui.palette.settingsControls).apply {
+            bind("Save local draft") { saveLocal(closeAfter = true) }
+        })
         ui.showPage("New message", column, action = "Send", submit = { confirm() }, onBack = guardDraft@{
-            if (model.busy.value || loading != null) return@guardDraft
-            if (body.text.isEmpty() && subject.text.isEmpty() &&
-                    attachments.length() == 0 && recipients.values.all { it.text.isEmpty() }) close()
-            else popup = MailSheet(ui).setTitle("Discard this message?")
-                .setMessage("This message hasn’t been saved to Drafts.")
+            if (model.busy.value || model.localDraftBusy.value || loading != null) return@guardDraft
+            if (!hasContent() && localReceipt() == null) close()
+            else if (localOwner != null && model.ownsLocalDraft(localOwner)) {
+                popup = MailSheet(ui).setTitle("Save or discard message?")
+                    .setItems(arrayOf("Save local draft", "Discard")) { _, choice ->
+                        if (choice == 0) saveLocal(closeAfter = true) else discardLocal()
+                    }.setNegativeButton("Keep editing", null).show()
+            } else popup = MailSheet(ui).setTitle("Discard this message?")
+                .setMessage("This message hasn't been saved locally.")
                 .setNegativeButton("Keep editing", null).setPositiveButton("Discard") { _, _ ->
                     if (ui.editor === this && !model.busy.value) close()
                 }.show()
         })
         val sender = model.outgoing()?.label("from").orEmpty().ifBlank { model.activeUser }
         if (sender.contains('@')) ui.toolbar.setHeading("New message", sender)
-        if (model.busy.value) enable(false)
+        if (model.busy.value || model.localDraftBusy.value) enable(false)
     }
 
     private fun snapshot() = JSONObject().apply {
@@ -124,10 +133,98 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         put("warnedSubject", warnedSubject)
         put("uncertain", uncertain)
         put("expanded", recipients.getValue("cc").visibility == View.VISIBLE)
-        put("attachments", attachments)
+        put("attachments", JSONArray().apply { attachments.objects().forEach { put(it) } })
+        localReceipt()?.let { put("localDraft", it) }
     }
 
+    private fun localReceipt() = model.draft?.optJSONObject("localDraft") ?: draft.optJSONObject("localDraft")
+    private fun hasContent() = body.text.isNotEmpty() || subject.text.isNotEmpty() ||
+        attachments.length() != 0 || recipients.values.any { it.text.isNotEmpty() }
+
     fun retain() { model.draft = snapshot() }
+
+    fun persistOnStop() {
+        if (model.busy.value || model.localDraftBusy.value || loading != null) return
+        retain()
+        val owner = localOwner ?: return
+        if (!current() || !model.ownsLocalDraft(owner) || (!hasContent() && localReceipt() == null)) return
+        model.draft?.let { model.persistLocalDraftOnStop(owner, it) }
+    }
+
+    private fun saveLocal(closeAfter: Boolean, beforeSend: (() -> Unit)? = null) {
+        val owner = localOwner ?: return failure("Local drafts unavailable")
+        if (!current() || !model.ownsLocalDraft(owner) || model.busy.value || model.localDraftBusy.value || loading != null) return
+        val previous = localReceipt()
+        val fields = snapshot()
+        if (beforeSend != null) fields.put("uncertain", true)
+        model.draft = fields
+        enable(false)
+        if (!model.runLocalDraft("draft-save", owner, previous, fields) { outcome ->
+            outcome.onSuccess { result ->
+                val saved = result.getJSONObject("draft")
+                if (model.draft === fields) fields.put("localDraft", saved)
+                // A rotated composer retains this exact model snapshot. Never
+                // resend or close the replacement activity automatically.
+                if (current()) {
+                    uncertain = saved.optBoolean("uncertain")
+                    if (beforeSend != null) beforeSend()
+                    else if (closeAfter) {
+                        close()
+                        ui.notice(if (result.optString("durability") == "platform-limited")
+                            "Local draft saved; power-loss durability is limited" else "Saved to Local drafts")
+                    } else enable()
+                }
+            }.onFailure { error ->
+                if (current()) failure(error.message ?: "Local draft could not be saved")
+                else if (model.draft === fields) model.events.trySend(JSONObject().put("error","Local draft could not be saved"))
+            }
+        }) enable()
+    }
+
+    private fun discardLocal() {
+        val receipt = localReceipt() ?: return close()
+        val owner = localOwner ?: return failure("Local draft account changed")
+        if (model.localDraftBusy.value || loading != null || !current()) return
+        popup = MailSheet(ui).setTitle("Delete saved local draft?")
+            .setMessage("This removes the saved draft and its attachments from this device.")
+            .setNegativeButton("Keep editing", null).setPositiveButton("Discard") { _, _ ->
+                removeLocal(owner, receipt, sent = false)
+            }.show()
+    }
+
+    fun completeSend() {
+        val owner = localOwner
+        val receipt = localReceipt()
+        if (owner == null || receipt == null) { close(); ui.notice("Accepted by SMTP server"); return }
+        removeLocal(owner, receipt, sent = true)
+    }
+
+    private fun removeLocal(owner: JSONObject, receipt: JSONObject, sent: Boolean) {
+        if (!current() || model.localDraftBusy.value) return
+        val fields = snapshot()
+        model.draft = fields
+        enable(false)
+        if (!model.runLocalDraft("draft-delete", owner, receipt) { outcome ->
+            val remove = outcome.isSuccess || sent
+            val message = when {
+                outcome.isSuccess && sent -> "Accepted by SMTP server"
+                outcome.isSuccess -> "Local draft discarded"
+                sent -> "Message sent; local draft could not be removed"
+                else -> outcome.exceptionOrNull()?.message ?: "Local draft could not be discarded"
+            }
+            if (current()) {
+                if (remove) { close(); ui.notice(message) } else failure(message)
+            } else if (model.draft === fields) {
+                if (remove) {
+                    model.draft = null
+                    model.events.trySend(JSONObject().put("localDraftClosed",message))
+                } else model.events.trySend(JSONObject().put("error",message))
+            }
+        }) {
+            if (sent) { close(); ui.notice("Message sent; local draft remains") }
+            else failure("Local draft could not be discarded")
+        }
+    }
 
     private fun showFiles() {
         fileRows.removeAllViews()
@@ -194,7 +291,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
     }
 
     private fun confirm(retry: Boolean = false) {
-        if (model.busy.value || loading != null) return
+        if (model.busy.value || model.localDraftBusy.value || loading != null) return
         if (!current()) return failure("The sending account changed. Reopen the composer.")
         if (subject.text.isBlank() && !warnedSubject) {
             warnedSubject = true
@@ -232,11 +329,14 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             builder.setView(credentials.view)
         }
         popup = builder.setOnDismissListener { group?.close() }.setPositiveButton("Send") { _, _ ->
-            if (current() && !model.busy.value && loading == null) {
-                uncertain = false
-                enable(false)
-                retain()
-                model.send("submit", login, changes = model.draft)
+            if (current() && !model.busy.value && !model.localDraftBusy.value && loading == null) {
+                val submit = {
+                    enable(false)
+                    retain()
+                    model.send("submit", login, changes = model.draft)
+                }
+                if (localReceipt() != null) saveLocal(closeAfter = false, beforeSend = submit)
+                else submit()
             }
         }.show()
     }
@@ -246,7 +346,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
             view.isEnabled = enabled
             if (view is ViewGroup) for (i in 0 until view.childCount) bind(view.getChildAt(i))
         }
-        if (enabled && loading != null) return
+        if (enabled && (loading != null || model.localDraftBusy.value)) return
         bind(column)
         bindReceipt(receipt.checked, enabled)
     }
@@ -268,6 +368,7 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
     override fun onDestroy(owner: LifecycleOwner) = release()
 
     private fun release() {
+        released = true
         ui.lifecycle.removeObserver(this)
         loading?.cancel()
         loading = null
