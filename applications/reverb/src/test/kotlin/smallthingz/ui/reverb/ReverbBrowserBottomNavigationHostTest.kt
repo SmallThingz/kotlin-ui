@@ -2,6 +2,7 @@ package smallthingz.ui.reverb
 
 import android.app.Activity
 import android.app.Application
+import android.content.pm.ApplicationInfo
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -24,8 +25,14 @@ class ReverbBrowserBottomNavigationHostTest {
         for (rtl in listOf(false, true)) for (bottom in listOf(false, true)) {
             val controller = Robolectric.buildActivity(Activity::class.java).setup().visible()
             val activity = controller.get()
+            // Match the real Control APK's supportsRtl opt-in. The host
+            // library manifest is empty, so Android otherwise resolves even
+            // an explicit RTL request to LTR.
+            val originalFlags = activity.applicationInfo.flags
+            activity.applicationInfo.flags = originalFlags or ApplicationInfo.FLAG_SUPPORTS_RTL
+            val expectedDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             val host = FrameLayout(activity).apply {
-                layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                layoutDirection = expectedDirection
             }
             activity.setContentView(host)
             controller.windowFocusChanged(true)
@@ -49,6 +56,9 @@ class ReverbBrowserBottomNavigationHostTest {
                 layout()
                 shadowOf(Looper.getMainLooper()).idle()
                 val strip = body.getChildAt(if (bottom) body.childCount - 1 else 0) as ViewGroup
+                assertEquals(expectedDirection, host.layoutDirection)
+                assertEquals(expectedDirection, body.layoutDirection)
+                assertEquals(expectedDirection, strip.layoutDirection)
                 val actions = (0 until strip.childCount).map(strip::getChildAt)
                     .filterIsInstance<ReverbBrowserChromeActionView>()
                 assertEquals(4, actions.size)
@@ -73,6 +83,7 @@ class ReverbBrowserBottomNavigationHostTest {
                 body.close()
                 host.removeAllViews()
                 controller.pause().stop().destroy()
+                activity.applicationInfo.flags = originalFlags
             }
         }
     }
