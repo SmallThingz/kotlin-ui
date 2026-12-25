@@ -18,6 +18,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import smallthingz.ui.injector.InjectProgressSwitch
 import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
@@ -27,7 +28,7 @@ class NativeProgressSwitchIntegrationTest {
         var parentClicks = 0
         val scheme = NativeColorScheme.fallback(darkTheme = false)
         val mark = NativeMaterialSwitchView(activity, scheme)
-        val control = object : NativeProgressSwitch(activity, scheme, "Feature enabled",
+        val control = object : InjectProgressSwitch(activity, scheme, "Feature enabled",
             onChanged = { changes += it }, mark = mark) {
             override val accessibilityClickLabel: CharSequence get() = "Cancel request"
         }

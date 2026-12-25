@@ -1,8 +1,6 @@
 package smallthingz.ui.components
 
 import android.app.Activity
-import android.app.Application
-import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.view.View
@@ -16,13 +14,13 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import smallthingz.ui.icons.MaterialRoundedIcon
-import smallthingz.ui.icons.MaterialRoundedIconDrawable
-import smallthingz.ui.reverb.ReverbDesign
+import smallthingz.ui.injector.InjectAppearance
+import smallthingz.ui.injector.InjectCompositeHostApplication
+import smallthingz.ui.injector.InjectDesign
 
 /** Real shared Add button, native ScrollView and measured rows; no synthetic action height. */
 @RunWith(RobolectricTestRunner::class)
-@Config(application = FloatingActionRtlHostApplication::class, sdk = [35], qualifiers = "w360dp-h640dp-mdpi")
+@Config(application = InjectCompositeHostApplication::class, sdk = [35], qualifiers = "w360dp-h640dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class NativeFloatingActionRecipeTest {
     @Test fun normalButtonKeepsIts20dpPlacementAnd96dpTailInBothDirections() {
@@ -131,17 +129,13 @@ class NativeFloatingActionRecipeTest {
         }
     }
 
-    private class ActionFixture(val view: NativeButtonTouchTarget) : AutoCloseable {
-        override fun close() = view.button.close()
-    }
-
     private class Fixture(activity: Activity, var width: Int, font: Float, rtl: Boolean) {
         private val context = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply {
             fontScale = font
             densityDpi = 160
         })
         private val direction = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        private val theme = ReverbDesign.theme(context, false)
+        private val ui = InjectAppearance(context, InjectDesign.theme(context, false))
         private val recipe = NativeFloatingActionRecipe.Default
         val root = FrameLayout(context).apply {
             layoutDirection = direction
@@ -155,13 +149,7 @@ class NativeFloatingActionRecipeTest {
         val lastRow: View
         val scroll = ScrollView(context).apply { isFillViewport = true; addView(content) }
         var clicks = 0
-        val action = ActionFixture(NativeButtonTouchTarget(
-            NativeMaterialButtonView(context, ReverbDesign.appearance.buttons.filled,
-                theme.density, theme.fontResolver, onClick = { clicks++ }).apply {
-                setLeadingIcon(MaterialRoundedIconDrawable(MaterialRoundedIcon.Add, theme.density.density, theme.palette.muted))
-                bind("Add plugin", enabled = true, palette = theme.palette.buttonPalette)
-            }
-        ))
+        val action = ui.addButton("Add plugin") { clicks++ }
         var binding: AutoCloseable? = null
             private set
 
@@ -232,13 +220,5 @@ class NativeFloatingActionRecipeTest {
             paddingLayoutRequests++
             super.requestLayout()
         }
-    }
-}
-
-/** Same RTL-capable host contract as the native activity fixture. */
-class FloatingActionRtlHostApplication : Application() {
-    override fun onCreate() {
-        super.onCreate()
-        applicationInfo.flags = applicationInfo.flags or ApplicationInfo.FLAG_SUPPORTS_RTL
     }
 }
