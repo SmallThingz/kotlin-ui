@@ -16,7 +16,6 @@ import smallthingz.ui.common.DropdownContent
 import smallthingz.ui.common.DropdownGroup
 import smallthingz.ui.common.DropdownSelectionPolicy
 import smallthingz.ui.common.dropdownColors
-import smallthingz.ui.injector.InjectResponsiveChoiceGroup
 import smallthingz.ui.text.NativeTypographyRole.BODY_LARGE
 import smallthingz.ui.text.NativeTypographyRole.BODY_SMALL
 import smallthingz.ui.text.view.ParagraphView
@@ -59,7 +58,7 @@ class NativeResponsiveChoiceGroupIntegrationTest {
         }
     }
 
-    private class Choices(context: Context, theme: ControlTheme) : InjectResponsiveChoiceGroup(
+    private class Choices(context: Context, theme: ControlTheme) : NativeResponsiveChoiceGroup(
         context, theme, "Choices", "Expand choices", "Collapse choices", minimumColumnWidthDp = 0f) {
         public override var choicesExpanded = false
         override val summaryEnabled = true

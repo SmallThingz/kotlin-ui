@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.Space
 import kotlin.math.roundToInt
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -26,8 +27,8 @@ import smallthingz.ui.components.NativeToolbarActionTone
 import smallthingz.ui.components.NativeTopBarAction
 import smallthingz.ui.components.nativeTopBarHitIndex
 import smallthingz.ui.icons.MaterialRoundedIcon
-import smallthingz.ui.inject.InjectAppearance
-import smallthingz.ui.inject.InjectDesign
+import smallthingz.ui.icons.MaterialRoundedIconDrawable
+import smallthingz.ui.text.view.ParagraphView
 import smallthingz.ui.text.style.TextOverflow
 
 @RunWith(RobolectricTestRunner::class)
@@ -42,11 +43,11 @@ class ReverbTitledTopBarLayoutTest {
             val controller = Robolectric.buildActivity(Activity::class.java).setup().visible()
             try {
                 val activity = controller.get()
-                val ui = InjectAppearance(activity, InjectDesign.theme(activity, dark = true))
+                val theme = ReverbDesign.theme(activity, dark = true)
                 val density = activity.resources.displayMetrics.density
-                val style = ui.defaults.toolbars
+                val style = ReverbDesign.appearance.toolbars
                 val root = FrameLayout(activity).apply {
-                    background = ui.defaults.backdrops.pageBackground(ui.scheme)
+                    background = ReverbDesign.appearance.backdrops.pageBackground(theme.palette)
                 }
                 activity.setContentView(root)
                 controller.windowFocusChanged(true)
@@ -59,11 +60,11 @@ class ReverbTitledTopBarLayoutTest {
                     fun action(label: String, icon: MaterialRoundedIcon, shared: Boolean,
                         click: () -> Unit): NativeThemedToolbarAction {
                         val tone = if (shared) NativeToolbarActionTone.NEUTRAL else NativeToolbarActionTone.MUTED
-                        val tint = style.actionTint(ui.scheme, tone)
-                        return NativeThemedToolbarAction(activity, density, ui.scheme, { root }, label,
+                        val tint = style.actionTint(theme.palette, tone)
+                        return NativeThemedToolbarAction(activity, density, theme.palette, { root }, label,
                             selectionWrapper = true, sharedSurface = shared, rolePresent = true, style = style).apply {
-                            setGlyph(ui.icon(icon, tint), tint)
-                            bindToolbarAction(density, ui.scheme, true, tone, click)
+                            setGlyph(MaterialRoundedIconDrawable(icon, density, tint), tint)
+                            bindToolbarAction(density, theme.palette, true, tone, click)
                         }
                     }
                     back = action("Back", MaterialRoundedIcon.ArrowBack, false, onBack)
@@ -73,18 +74,31 @@ class ReverbTitledTopBarLayoutTest {
                     )
                     val target = (style.action.minimumTargetDp * density).roundToInt()
                     val group = NativeGroupLayout(activity, style.action.radiusDp, LinearLayout.HORIZONTAL).apply {
-                        setPaletteImmediately(style.actionFill(ui.scheme),
-                            style.actionOutline(ui.scheme, NativeToolbarActionTone.NEUTRAL))
+                        setPaletteImmediately(style.actionFill(theme.palette),
+                            style.actionOutline(theme.palette, NativeToolbarActionTone.NEUTRAL))
                         endActions.forEach { addRow(it, NativeGroupLayout.LayoutParams(target, target)) }
                     }
                     toolbar = ReverbSelectionTopBarLayout(activity, back,
-                        ui.paragraph("Available plugins", style.selectionTitleRole), group, endActions).also {
-                        NativeToolbarBackground(it, style, ui.scheme)
+                        theme.paragraph(activity, "Available plugins", style.selectionTitleRole), group, endActions).also {
+                        NativeToolbarBackground(it, style, theme.palette)
                     }
                 } else {
-                    // PermissionsActivity uses the inputRoot overload and a fresh appearance.
-                    back = ui.semanticIconAction({ root }, "Back", MaterialRoundedIcon.ArrowBack, onBack)
-                    toolbar = ui.centeredToolbar(back, "Settings")
+                    // The shared compact toolbar uses the same glyph/tint and
+                    // attached input-root contract without an app adapter.
+                    val tone = NativeToolbarActionTone.MUTED
+                    val tint = style.actionTint(theme.palette, tone)
+                    back = NativeThemedToolbarAction(activity, density, theme.palette, { root }, "Back",
+                        selectionWrapper = false, rolePresent = true, style = style).apply {
+                        setGlyph(MaterialRoundedIconDrawable(MaterialRoundedIcon.ArrowBack, density, tint), tint)
+                        bindToolbarAction(density, theme.palette, true, tone, onBack)
+                    }
+                    val title = ParagraphView(activity, ReverbDesign.appearance.typography[style.centeredTitleRole],
+                        theme.density, theme.fontResolver, style.contentColor(theme.palette)).apply {
+                        setText("Settings")
+                        isAccessibilityHeading = true
+                    }
+                    toolbar = ReverbTitledTopBarLayout(activity, density, theme.palette, back, title,
+                        Space(activity), style)
                 }
                 root.addView(toolbar, FrameLayout.LayoutParams(-1, -2))
                 val width = (320f * density).roundToInt()
@@ -98,7 +112,7 @@ class ReverbTitledTopBarLayoutTest {
                 val glyphSize = (style.action.glyphDp * density).roundToInt()
                 val x = visual.left + ((visual.width() - glyphSize) / 2f).roundToInt()
                 val y = visual.top + ((visual.height() - glyphSize) / 2f).roundToInt()
-                val tint = style.actionTint(ui.scheme, NativeToolbarActionTone.MUTED)
+                val tint = style.actionTint(theme.palette, NativeToolbarActionTone.MUTED)
                 val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 val ink = try {
                     fun capture(): IntArray {
