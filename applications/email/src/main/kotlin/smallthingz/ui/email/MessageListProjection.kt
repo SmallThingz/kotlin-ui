@@ -25,14 +25,6 @@ class MessageListProjection {
     // The protocol emits integer indices, not JSON strings or floating
     // point numbers. Never let JSONObject.optInt coerce a malformed record
     // into a valid selection identity (or truncate/wrap a large Long).
-    private fun strictId(raw: Any?): Int? = when (raw) {
-        is Byte -> raw.toInt()
-        is Short -> raw.toInt()
-        is Int -> raw
-        is Long -> raw.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
-        else -> null
-    }?.takeIf { it >= 0 }
-
     private fun strictKey(raw: Any?): String? = (raw as? String)?.takeIf { it.isNotBlank() }
 
     private fun scope(page: JSONObject): Scope? {
@@ -120,6 +112,41 @@ class MessageListProjection {
         val selectionChanged = previousSelection != selection
         if (selectionChanged) previousSelection = selection.toSet()
         return reproject || selectionChanged
+    }
+
+    /** An on-screen row owns the exact page and row objects used to bind it.
+     * A recycled numeric ID is not a message identity. */
+    class ActionBinding internal constructor(internal val page: JSONObject, internal val row: JSONObject) {
+        override fun equals(other: Any?) = other is ActionBinding && page === other.page && row === other.row
+        override fun hashCode() = 31 * System.identityHashCode(page) + System.identityHashCode(row)
+    }
+
+    fun actionBinding(row: JSONObject): ActionBinding? =
+        previousPage?.takeIf { items.any { it === row } }?.let { ActionBinding(it, row) }
+
+    fun admitsAction(binding: ActionBinding?, page: JSONObject, id: Int): Boolean =
+        binding != null && binding.page === page && previousPage === page &&
+            exactActionRow(page, binding.row, id) && items.any { it === binding.row }
+
+    companion object {
+        private fun strictId(raw: Any?): Int? = when (raw) {
+            is Byte -> raw.toInt()
+            is Short -> raw.toInt()
+            is Int -> raw
+            is Long -> raw.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
+            else -> null
+        }?.takeIf { it >= 0 }
+
+        private fun exactActionRow(page: JSONObject, row: JSONObject, id: Int): Boolean {
+            if (id < 0 || page.optJSONArray("rows")?.optJSONObject(id) !== row) return false
+            return strictId(row.opt("id")) == id && (row.opt("key") as? String)?.isNotBlank() == true
+        }
+
+        fun admitsReaderAction(bound: JSONObject, live: JSONObject, row: JSONObject): Boolean {
+            if (bound !== live) return false
+            val selected = strictId(live.opt("selected")) ?: return false
+            return exactActionRow(live, row, selected)
+        }
     }
 
     fun emptyMessage(query: String): String? =
