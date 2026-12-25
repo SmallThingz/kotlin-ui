@@ -554,18 +554,18 @@ class MainActivity : AppCompatActivity() {
                 }
                 toolbar.setMailboxActions(searchId = 99, sortId = pageSortId)
                 val chooseFolder: () -> Unit = {
-                    drawer.folders(folders.map { it.label("name") },
+                    if (!drawer.admitsFolderPage(page, model.page.value) || inPage || model.reading || rows.selection.isNotEmpty()) {
+                        notice("Mailbox changed. Open the folder list again.")
+                    } else drawer.folders(page, folders.map { it.label("name") },
                         page.getInt("folder"), { folders[it].optInt("unread") }) { index ->
-                        val live = model.page.value
-                        if (live.opt("folder") == page.opt("folder") &&
-                            live.optJSONArray("folders")?.optJSONObject(index)?.opt("key") == folders[index].opt("key")) {
+                        if (drawer.admitsFolderPage(page, model.page.value) && !inPage && !model.reading && rows.selection.isEmpty() && index in folders.indices) {
                             list.setSelection(0)
                             model.send("folder", index)
-                        }
+                        } else notice("Mailbox changed. Open the folder list again.")
                     }
                 }
                 if (unified) drawer.bind("Unified inbox", null)
-                else drawer.bind(model.activeUser, chooseFolder.takeIf { folders.size > 1 })
+                else drawer.bind(model.activeUser, chooseFolder.takeIf { folders.size > 1 }, page)
                 val entries = page.getJSONArray("rows").objects()
                 if (!unified && entries.isNotEmpty()) {
                     val unread = entries.filterNot { it.optBoolean("read") }

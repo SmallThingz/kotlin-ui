@@ -57,8 +57,11 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
     private val accountAnchor = HomeMenuAnchor(toolbar.accountAccessibilityAnchor) { accountMenu.isShowing }
     private val folderAnchor = HomeMenuAnchor(toolbar.folderAnchor) { folderMenu.isShowing }
     private var presented: String? = null
+    private val folderPage = MailFolderPageScope()
 
-    fun bind(user: String?, chooseFolder: (() -> Unit)?) {
+    fun bind(user: String?, chooseFolder: (() -> Unit)?, page: Any? = null) {
+        val scopedChoice = chooseFolder.takeIf { page != null }
+        if (folderPage.bind(page.takeIf { scopedChoice != null })) folderMenu.close()
         if (user.isNullOrBlank()) accountAnchor.unbind() else {
             accountAnchor.bind()
             accountAnchor.setSelection(user)
@@ -74,8 +77,8 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
                 else -> avatar(user, false)
             })
         }
-        if (chooseFolder == null) folderAnchor.unbind() else folderAnchor.bind()
-        toolbar.setFolderClickListener(chooseFolder)
+        if (scopedChoice == null) folderAnchor.unbind() else folderAnchor.bind()
+        toolbar.setFolderClickListener(scopedChoice)
     }
 
     fun accounts(labels: List<String>, selected: Int, counts: (Int) -> MailAccountCounts,
@@ -135,13 +138,16 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
         return NativeDropdownOptionContent(leading, row, description)
     }
 
-    fun folders(labels: List<String>, selected: Int, unread: (Int) -> Int, select: (Int) -> Unit) {
+    fun admitsFolderPage(opened: Any, live: Any?): Boolean = folderPage.admits(opened, live)
+
+    fun folders(page: Any, labels: List<String>, selected: Int, unread: (Int) -> Int, select: (Int) -> Unit) {
+        if (!folderPage.admits(page, page)) return
         close()
         folderMenu.show(DropdownContent(context.getString(R.string.choose_folder_title), selected,
             labels.indices.toList()) { labels[it] },
             NativeDropdownChoicePresentation(minimumWidthDp = 280, optionContent = { i, previous ->
                 option(previous?.leading ?: icon(folderIcon(labels[i])), unread(i), previous)
-            })) { if (it != selected) select(it) }
+            })) { if (it != selected && folderPage.admits(page, page)) select(it) }
     }
 
     private fun option(leading: View, unread: Int, previous: NativeDropdownOptionContent?): NativeDropdownOptionContent {
