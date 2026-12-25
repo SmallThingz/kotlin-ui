@@ -1,6 +1,7 @@
 package app.smallthingz.bettermail
 
 import smallthingz.ui.email.ReaderHeaderActions
+import smallthingz.ui.email.ReaderSourceJob
 import android.content.Intent
 import android.text.TextUtils
 import android.text.format.DateUtils
@@ -126,7 +127,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             catch(_:Exception){
                 if(activePage()===page && epoch==viewEpoch)ui.notice("Original cannot be forwarded losslessly. Save the .eml instead.")
             }finally{
-                if(current===page && forwardPending===job)forwardPending=null
+                if(current===page)forwardJobs.clearIf(job,epoch,viewEpoch)
             }
         }
     }
@@ -152,8 +153,14 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private var current: JSONObject? = null
     private var imageAction: MenuItem? = null
     private var formatAction: MenuItem? = null
-    private var formatPending: Job? = null
-    private var forwardPending: Job? = null
+    private val formatJobs = ReaderSourceJob<Job>()
+    private val forwardJobs = ReaderSourceJob<Job>()
+    private var formatPending: Job?
+        get() = formatJobs.current
+        set(value) { formatJobs.current=value }
+    private var forwardPending: Job?
+        get() = forwardJobs.current
+        set(value) { forwardJobs.current=value }
     private var showPlain = false
     private var pending: Job? = null
     private var payload: Payload? = null
@@ -299,10 +306,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             } catch (_: Exception) {
                 if (activePage() === page && epoch==viewEpoch) ui.notice("Plain text unavailable")
             } finally {
-                if (current === page && formatPending===job) {
-                    formatPending = null
-                    updateFormatAction()
-                }
+                if (current === page && formatJobs.clearIf(job,epoch,viewEpoch)) updateFormatAction()
             }
         }
     }
@@ -400,10 +404,8 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     // again with exactly that object. Modal sheets do not hide the reader.
     fun retireView() {
         viewEpoch++
-        val oldForward=forwardPending
-        val oldFormat=formatPending
-        forwardPending=null
-        formatPending=null
+        val oldForward=forwardJobs.retire()
+        val oldFormat=formatJobs.retire()
         oldForward?.cancel()
         oldFormat?.cancel()
         updateFormatAction()
