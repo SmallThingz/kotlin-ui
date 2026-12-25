@@ -18,6 +18,7 @@ import androidx.annotation.RequiresApi
 internal class NativeModalOverlay(
     private val host: FrameLayout,
     private val layer: FrameLayout,
+    private val backMotion: NativeBackPreview.Motion,
     private val onBack: () -> Unit,
 ) : AutoCloseable {
     private class SiblingState(val view: View) {
@@ -116,7 +117,7 @@ internal class NativeModalOverlay(
         val dismiss = { if (!closed) onBack() }
         val owner = layer.findViewTreeOnBackPressedDispatcherOwner()
             ?: activity as? OnBackPressedDispatcherOwner
-        val callback = NativeBackPreview(true, target = { layer }, revealBehind = { true }, travelDp = 0f, commit = { dismiss() })
+        val callback = NativeBackPreview({ layer }, backMotion) { dismiss() }
         if (owner == null) {
             return when {
                 Build.VERSION.SDK_INT >= 34 -> ModalOverlayBackApi34.register(layer, activity, callback)

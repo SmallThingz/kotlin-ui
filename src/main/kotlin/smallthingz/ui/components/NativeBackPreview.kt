@@ -18,6 +18,18 @@ class NativeBackPreview(
     private val progressChanged: (Float) -> Unit = {},
     private val commit: (fromGesture: Boolean) -> Unit,
 ) : OnBackPressedCallback(enabled), View.OnAttachStateChangeListener, ViewTreeObserver.OnWindowFocusChangeListener {
+    internal interface Motion {
+        fun begin()
+        fun seek(progress: Float)
+        fun finish(committed: Boolean)
+    }
+
+    internal constructor(target: () -> View?, motion: Motion, commit: (Boolean) -> Unit) :
+        this(true, target, commit = commit) {
+        this.motion = motion
+    }
+
+    private var motion: Motion? = null
     private var started = false
     private var active: View? = null
     private var windowRoot: View? = null
@@ -42,6 +54,7 @@ class NativeBackPreview(
         distance = travelDp * view.resources.displayMetrics.density * if (backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
         view.addOnAttachStateChangeListener(this)
         view.viewTreeObserver.addOnWindowFocusChangeListener(this)
+        if (ValueAnimator.areAnimatorsEnabled()) motion?.begin()
         handleOnBackProgressed(backEvent)
     }
 
@@ -53,9 +66,14 @@ class NativeBackPreview(
         }
         if (ValueAnimator.areAnimatorsEnabled()) {
             val progress = backEvent.progress.coerceIn(0f, 1f)
-            view.translationX = originalX + distance * progress
-            view.alpha = originalAlpha * (1f - progress * if (revealBehind()) 1f else .25f)
-            progressChanged(progress)
+            val customMotion = motion
+            if (customMotion != null) {
+                customMotion.seek(progress)
+            } else {
+                view.translationX = originalX + distance * progress
+                view.alpha = originalAlpha * (1f - progress * if (revealBehind()) 1f else .25f)
+                progressChanged(progress)
+            }
         }
     }
 
@@ -67,7 +85,7 @@ class NativeBackPreview(
     override fun handleOnBackPressed() {
         val fromGesture = started
         val accepted = !started || active?.let(::current) == true
-        restore()
+        restore(committed = fromGesture && accepted)
         started = false
         if (accepted) commit(fromGesture)
     }
@@ -78,7 +96,7 @@ class NativeBackPreview(
     /** A late commit from this gesture is consumed after the window or the route retires. */
     fun retirePreview() = restore()
 
-    private fun restore() {
+    private fun restore(committed: Boolean = false) {
         val view = active ?: return
         active = null
         windowRoot?.let { if (it.getTag(R.id.native_back_preview) === this) it.setTag(R.id.native_back_preview, null) }
@@ -86,9 +104,14 @@ class NativeBackPreview(
         identity = null
         view.removeOnAttachStateChangeListener(this)
         if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnWindowFocusChangeListener(this)
-        view.translationX = originalX
-        view.alpha = originalAlpha
-        progressChanged(0f)
+        val customMotion = motion
+        if (customMotion != null) {
+            customMotion.finish(committed)
+        } else {
+            view.translationX = originalX
+            view.alpha = originalAlpha
+            progressChanged(0f)
+        }
     }
 
     internal companion object {
