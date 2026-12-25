@@ -328,6 +328,8 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
     private fun confirm(retry: Boolean = false) {
         if (model.busy.value || model.localDraftBusy.value || loading != null) return
         if (!current()) return failure("The sending account changed. Reopen the composer.")
+        if (localReceipt() == null && localSaveUncertain())
+            return failure("Local draft save unconfirmed. Save again or reopen Local drafts before sending.")
         if (subject.text.isBlank() && !warnedSubject) {
             warnedSubject = true
             popup = MailSheet(ui).setMessage("Continue without a subject?")
@@ -396,6 +398,11 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
     }
 
     fun close() {
+        // True close/discard retires the composer token. Activity recreation
+        // only releases the view and deliberately does not retire it.
+        if (model.draft?.optString("localCreateToken") == createToken)
+            model.draft?.remove("localCreateToken")
+        draft.remove("localCreateToken")
         model.draft = null
         ui.editor = null
         release()
