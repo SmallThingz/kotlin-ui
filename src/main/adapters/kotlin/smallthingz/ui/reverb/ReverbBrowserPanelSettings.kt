@@ -320,7 +320,11 @@ open class ReverbBrowserAppsPane(context: Context, private val appTheme: ReverbT
         addView(browserPanelToolbar(context, appTheme, navigation, heading, actions), LayoutParams(-1, -2))
         addView(page, LayoutParams(-1, 0, 1f))
     }
-    fun showViewer(): FrameLayout = page
+    fun showViewer(headerId: Int, pageId: Int): FrameLayout {
+        getChildAt(0).id = headerId
+        page.id = pageId
+        return page
+    }
     fun showList() {
         page.addView(ScrollView(context).apply {
             isFillViewport = true
@@ -370,6 +374,12 @@ class ReverbRepositoryFields(context: Context, theme: ReverbTheme) : LinearLayou
 }
 
 object ReverbEmbeddedPage {
+    fun notice(dark: Boolean, message: String): String {
+        val scheme = if (dark) "dark" else "light"
+        return """<meta name="viewport" content="width=device-width"><meta name="color-scheme" content="$scheme">
+            <p style="font:1rem system-ui;padding:1rem">${android.text.TextUtils.htmlEncode(message)}</p>"""
+    }
+
     fun prepare(page: View, theme: ReverbTheme) {
         page.background = theme.appearance.backdrops.pageBackground(theme.palette)
         page.isVerticalScrollBarEnabled = false
