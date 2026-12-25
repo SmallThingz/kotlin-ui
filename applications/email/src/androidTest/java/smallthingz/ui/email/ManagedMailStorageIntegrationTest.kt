@@ -68,7 +68,16 @@ class ManagedMailStorageIntegrationTest {
             assertFalse(old.exists()); assertEquals("recent", recent.readText())
             val current = storage.scan()
             val copy = current.items.single { it.category == ManagedMailStorage.Category.MESSAGES }
-            assertEquals(ManagedMailStorage.DeleteResult.DELETED, storage.delete(current, copy.id))
+            // The public remove API must never admit a replacement directory,
+            // even if it is empty and has precisely the eligible old filename.
+            val newer = message.resolveSibling("next-inode")
+            assertTrue(message.renameTo(newer)); assertTrue(message.mkdir())
+            assertEquals(ManagedMailStorage.DeleteResult.CHANGED, storage.delete(current, copy.id))
+            assertTrue(message.isDirectory); assertEquals("new copy", newer.readText())
+            assertTrue(message.delete()); assertTrue(newer.renameTo(message))
+            val restored = storage.scan()
+            val restoredCopy = restored.items.single { it.category == ManagedMailStorage.Category.MESSAGES }
+            assertEquals(ManagedMailStorage.DeleteResult.DELETED, storage.delete(restored, restoredCopy.id))
             assertFalse(message.exists()); assertEquals("offline", held.readText())
             assertEquals("metadata", page.readText()); assertEquals("draft", draft.readText())
             assertEquals("unknown", unknown.readText()); assertEquals("do not list", unrelated.readText())
@@ -77,7 +86,7 @@ class ManagedMailStorageIntegrationTest {
             // explicitly before the ordinary recursive test-directory cleanup.
             val link = isolated.resolve("cache/images-held/${"b".repeat(64)}.img")
             val initial = isolated.resolve("cache/images/${"b".repeat(64)}.img")
-            for (candidate in listOf(link, initial)) runCatching { Os.unlink(candidate.path) }
+            for (candidate in listOf(link, initial)) runCatching { Os.remove(candidate.path) }
             isolated.deleteRecursively()
         }
     }

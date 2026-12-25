@@ -46,6 +46,9 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
     private fun stamp(s: StructStat) = Stamp(s.st_dev, s.st_ino, s.st_size, s.st_mode, s.st_nlink,
         s.st_mtim.tv_sec, s.st_mtim.tv_nsec, s.st_ctim.tv_sec, s.st_ctim.tv_nsec)
     private fun id(s: StructStat) = DirectoryId(s.st_dev, s.st_ino)
+    // Android's public Os API has no O_DIRECTORY; nonblocking no-follow
+    // open followed by immediate fstat of exact owned directory identity
+    // avoids traversing a replacement file/FIFO/symlink.
     private fun oldExport(s: StructStat) = s.st_mtim.tv_sec <= nowMillis() / 1000 - daySeconds
     private fun classify(root: String, segments: List<String>, s: StructStat): Pair<Category, Boolean> {
         val leaf = segments.last()
@@ -82,7 +85,7 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
         fun walk(root: String, directory: File, access: File, parts: List<String>, parents: List<Pair<File, DirectoryId>>) {
             if (parts.size >= 8 || visited >= 4096) { partial = true; return }
             try {
-                val fd = Os.open(access.path, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+                val fd = Os.open(access.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK, 0)
                 try {
                     val pinned = Os.fstat(fd)
                     if (!dir(pinned) || id(pinned) != parents.last().second) { partial = true; return }
@@ -127,7 +130,7 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
         return Snapshot(rows.toList(), partial, owner, receipts.toMap())
     }
 
-    // Only an admitted opaque ID from this exact inventory can authorize a removal.
+    // Only an admitted opaque regular-file ID from this exact inventory can authorize a removal.
     // Run on the app's serialized mail worker to exclude its cache/image writers.
     // External attachment exports use unique UUID folders and only old copies are eligible.
     fun delete(snapshot: Snapshot, itemId: String): DeleteResult {
@@ -138,8 +141,8 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
         val parent = receipt.file.parentFile ?: return DeleteResult.PROTECTED
         return try {
             // Pin the private directory and address only its original leaf via
-            // our own descriptor; a renamed/replaced parent cannot redirect unlink.
-            val fd = Os.open(parent.path, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+            // our own descriptor; a renamed/replaced parent cannot redirect removal.
+            val fd = Os.open(parent.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK, 0)
             try {
                 val pinned = Os.fstat(fd)
                 if (!dir(pinned) || id(pinned) != receipt.parents.last().second || !parentsMatch()) return DeleteResult.CHANGED
@@ -148,10 +151,14 @@ class ManagedMailStorage(filesDir: File, cacheDir: File, private val nowMillis: 
                     val current = stat(leaf) ?: return DeleteResult.CHANGED
                     if (!regular(current) || stamp(current) != receipt.stamp || !parentsMatch() ||
                         (receipt.item.category == Category.ATTACHMENTS && !oldExport(current))) return DeleteResult.CHANGED
-                    // No arbitrary caller path, recursion, directory removal or
-                    // server action. This is a same-app private-cache operation;
-                    // check+unlink is not a hostile same-UID atomic CAS.
-                    Os.unlink(leaf.path)
+                    // Public Android Os.remove can unlink files or remove empty
+                    // directories. Admission above is exclusively an exact owned
+                    // single-link regular file and a pinned parent, never a
+                    // directory receipt, arbitrary path, recursion or server
+                    // action. The serialized same-app cache worker excludes
+                    // supported writers; check+remove is not a hostile same-UID
+                    // atomic CAS (a malicious last-instant swap remains a race).
+                    Os.remove(leaf.path)
                     DeleteResult.DELETED
                 }
             } finally { Os.close(fd) }
