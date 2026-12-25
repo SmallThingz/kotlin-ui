@@ -218,7 +218,7 @@ class NativeMailMenu @JvmOverloads constructor(
 
         fun bind(icon: MenuIcon?, color: Int) {
             setImageDrawable(icon?.drawable?.let { it.constantState?.newDrawable(resources)?.mutate() ?: it.mutate() })
-            setColorFilter(color)
+            imageTintList = android.content.res.ColorStateList.valueOf(color)
         }
     }
 

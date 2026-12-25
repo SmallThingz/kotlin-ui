@@ -52,6 +52,8 @@ class NativeMessageItemView(
     previewLines: Int = 2,
     swipe: Boolean = true,
     val unified: Boolean = false,
+    private val swipeLeft: ((Int) -> Unit)? = onSeen,
+    private val swipeRight: ((Int) -> Unit)? = if (unified) null else onSelect,
 ) : FrameLayout(context) {
     private enum class Row { SELECTED_PRIMARY, SELECTED_SURFACE, ACTIVE_SURFACE, UNREAD_SURFACE, PAGE }
     private var messageId = -1
@@ -70,10 +72,6 @@ class NativeMessageItemView(
     private var hasAttachments = false
     private val showCount get() = threadCount > 1
     private val showStar = true
-    private val accountLabel = if (unified) NativeText(context, colors.pageControls, NativeTextStyle(12f, 16f)).apply {
-        maxLines = 1
-        ellipsize = TextUtils.TruncateAt.MIDDLE
-    } else null
     private val previewLinesEnabled = previewLines > 0
     private val shownLines = previewLines.coerceIn(1, 5)
     private val firstLineContentDescription get() = if (unread) "unread, ${if (senderFirst) sender else subject}" else null
@@ -149,7 +147,6 @@ class NativeMessageItemView(
 
         val content = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         row.addView(content, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        accountLabel?.let { content.addView(it, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT) }
         content.addView(header, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         header.addView(View(context).apply {
             id = R.id.message_list_account_indicator
@@ -244,7 +241,8 @@ class NativeMessageItemView(
                 row.cancelLongPress()
                 row.isPressed = false
                 dx = offset
-                row.translationX = dx.coerceIn(-dp(88).toFloat(), if (unified) 0f else dp(88).toFloat())
+                val limit = dp(88).toFloat()
+                row.translationX = dx.coerceIn(if (swipeLeft == null) 0f else -limit, if (swipeRight == null) 0f else limit)
                 return true
             }
         }).apply { setIsLongpressEnabled(false) }
@@ -254,8 +252,8 @@ class NativeMessageItemView(
             if (e.actionMasked == android.view.MotionEvent.ACTION_UP || e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
                 view.animate().translationX(0f).setDuration(150).start()
                 if (e.actionMasked == android.view.MotionEvent.ACTION_UP) {
-                    if (dx <= -dp(56)) onSeen(messageId)
-                    else if (!unified && dx >= dp(56)) onSelect(messageId)
+                    if (dx <= -dp(56)) swipeLeft?.invoke(messageId)
+                    else if (dx >= dp(56)) swipeRight?.invoke(messageId)
                 }
                 dx = 0f
             }
@@ -289,10 +287,13 @@ class NativeMessageItemView(
         forwarded = item.forwarded
         threadCount = item.threadCount
         hasAttachments = item.attachments
-        accountLabel?.apply {
+        if (unified) findViewById<View>(R.id.message_list_account_indicator).apply {
+            visibility = if (item.account.isBlank()) GONE else VISIBLE
             val (fill, ink) = accountTone(item.account)
-            text = item.account
-            setTextColor(if (Color.luminance(colors.surface) < 0.4) fill else ink)
+            setBackgroundColor(if (Color.luminance(colors.surface) < 0.4) fill else ink)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = item.account
+            tooltipText = item.account
         }
         stamp = date
         address = item.address

@@ -1,0 +1,395 @@
+package app.smallthingz.bettermail
+
+import smallthingz.ui.email.ReaderHeaderActions
+import android.content.Intent
+import android.text.TextUtils
+import android.text.format.DateUtils
+import android.view.Gravity
+import android.view.MenuItem
+import android.webkit.WebResourceResponse
+import android.widget.ScrollView
+import java.io.InputStream
+import java.io.SequenceInputStream
+import java.util.Enumeration
+import kotlinx.coroutines.Job
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import smallthingz.ui.components.NativeTopBarAction
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import smallthingz.ui.controls.ControlStyle
+import androidx.core.view.isVisible
+import org.json.JSONObject
+import smallthingz.ui.components.NativeText
+import smallthingz.ui.components.NativeTextStyle
+
+/** Keep Chromium at viewport size. The native header travels with the same scroll offset. */
+internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
+    private val colors = ui.palette
+    private fun dp(value: Int) = ui.dp(value)
+    private fun label(size: Float, line: Float, weight: Int = 400) =
+        NativeText(ui, colors.pageControls, NativeTextStyle(size, line, weight)).apply {
+            ellipsize = TextUtils.TruncateAt.END
+            maxLines = 1
+            setTextColor(if (size < 16f) colors.onSurfaceVariant else colors.onSurface)
+        }
+
+    private val controls = ControlStyle(ui, colors.pageControls)
+    private fun details() { current?.let { ui.messageDetails(it) } }
+    internal val senderHeading = ReaderSenderHeading(ui) { details() }
+    private val subject = label(20f, 25f, 600).apply {
+        maxLines = 3
+        setPaddingRelative(0, dp(2), 0, 0)
+        gravity = Gravity.CENTER_VERTICAL
+        isAccessibilityHeading = true
+        minimumWidth = dp(48)
+        background = controls.background()
+        setOnClickListener { maxLines = if (maxLines == 3) Int.MAX_VALUE else 3 }
+        setOnLongClickListener {
+            context.getSystemService(android.content.ClipboardManager::class.java)
+                ?.setPrimaryClip(android.content.ClipData.newPlainText("Subject", text))
+            true
+        }
+    }
+    private val recipient = label(13f, 17f).apply { ellipsize = TextUtils.TruncateAt.END }
+    private val date = label(13f, 17f)
+    private val metadata = LinearLayout(ui).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = controls.background()
+        setOnClickListener { details() }
+        setPaddingRelative(0, dp(2), 0, dp(3))
+        addView(recipient, LinearLayout.LayoutParams(-2, -2, 1f))
+        addView(date, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+    }
+    private val density = resources.displayMetrics.density
+    private fun button(icon: Int, title: String, action: (JSONObject) -> Unit) =
+        NativeTopBarAction(ui, density, { this }, title, rolePresent = true, initialTint = colors.primary).apply {
+            setGlyph(requireNotNull(ui.getDrawable(icon)).mutate().apply { setTint(colors.primary) }, colors.primary)
+            accessibilityAction.tooltipText = title
+            bindAction(this@MessageReader.density, true, colors.primary, colors.primary) { activePage()?.let(action) }
+        }
+    private val reply = button(R.drawable.ic_reply, "Reply", ui::reply)
+    private val header = LinearLayout(ui).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPaddingRelative(dp(16), dp(4), dp(8), dp(6))
+        setBackgroundColor(colors.surface)
+        addView(ui.column().apply {
+            addView(subject, -1, -2)
+            addView(metadata, -1, -2)
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+        addView(ReaderHeaderActions(ui).apply {
+            addView(reply, dp(48), dp(48))
+            addView(button(R.drawable.ic_forward, "Forward", ::forward), dp(48), dp(48))
+        }, -2, -2)
+    }
+
+    private fun activePage() = current?.takeIf {
+        ui.model.reading && ui.model.page.value === it && !ui.model.busy.value && ui.editor == null
+    }
+
+    private fun forward(page: JSONObject) {
+        val row = page.getJSONArray("rows").getJSONObject(page.getInt("selected"))
+        ui.lifecycleScope.launch {
+            val message = withContext(Dispatchers.Default) {
+                val plain = page.label("body").substringAfter("\n\n")
+                plain.ifBlank {
+                    android.text.Html.fromHtml(page.label("rich").substringAfter("</p>"),
+                        android.text.Html.FROM_HTML_MODE_COMPACT).toString()
+                }
+            }
+            if (activePage() !== page) return@launch
+            val title = row.label("subject")
+            val sender = row.label("address").ifBlank { row.label("sender") }
+            ui.editor = Composer(ui, JSONObject().put("subject", "Fwd: $title")
+                .put("body", "\n\n---------- Forwarded message ----------\nFrom: $sender\nSubject: $title\n\n$message"))
+        }
+    }
+
+    private var current: JSONObject? = null
+    private var imageAction: MenuItem? = null
+    private var pending: Job? = null
+    private var payload: Payload? = null
+    private var documentInset = -1
+    private var revision = 0L
+    private var restoreOffset = 0
+    @Volatile private var document: Document? = null
+
+    private val textScale = ui.mailSettings.fontPercent / 100f
+    private val text = NativeText(ui, colors.pageControls, NativeTextStyle(16f * textScale, 24f * textScale)).apply {
+        setTextColor(colors.onSurface)
+        setTextIsSelectable(true)
+        breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+        setPadding(dp(16), 0, dp(16), dp(24))
+    }
+    private val plain = ScrollView(ui).apply {
+        isVerticalScrollBarEnabled = false
+        addView(text, -1, -2)
+        setOnScrollChangeListener { _, _, y, _, _ -> header.translationY = -y.toFloat() }
+    }
+
+    private var browser: WebView? = null
+    private fun createBrowser() = WebView(ui).apply {
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
+        setBackgroundColor(colors.surface)
+        settings.apply {
+            javaScriptEnabled = false
+            blockNetworkLoads = true
+            allowFileAccess = false
+            allowContentAccess = false
+            domStorageEnabled = false
+            builtInZoomControls = true
+            displayZoomControls = false
+            textZoom = (resources.configuration.fontScale * ui.mailSettings.fontPercent).toInt()
+        }
+        setOnScrollChangeListener { _, _, y, _, _ ->
+            if (isVisible && alpha > 0f) header.translationY = -y.toFloat()
+        }
+        webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (request.hasGesture() && request.url.scheme in listOf("http", "https")) {
+                    MailSheet(ui).setTitle("Open link?").setMessage(request.url.toString())
+                        .setNegativeButton("Cancel", null).setPositiveButton("Open") { _, _ ->
+                            runCatching { ui.startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
+                        }.show()
+                }
+                return true
+            }
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                val source = document
+                if (source == null || !request.isForMainFrame || request.url.toString() != source.url)
+                    return WebResourceResponse("text/plain", "UTF-8", null)
+                return WebResourceResponse("text/html", "UTF-8", 200, "OK",
+                    mapOf("Cache-Control" to "no-store"), source.open())
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                if (url == null || document?.url != url) return
+                view.alpha = 1f
+                view.scrollTo(0, restoreOffset)
+                header.translationY = -view.scrollY.toFloat()
+            }
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (view.alpha == 0f) onPageCommitVisible(view, url)
+                if (document?.url == url) view.clearHistory()
+            }
+        }
+    }
+
+    init {
+        addView(plain)
+        addView(header, -1, -2)
+    }
+
+    fun images() {
+        val source = payload ?: return
+        if (!source.missing || pending?.isActive == true) return
+        fetch(source, true)
+    }
+
+    // The image worker needs only the placeholders, never the message or its inline data.
+    private fun fetch(source: Payload, enabled: Boolean) {
+        imageAction?.isEnabled = false
+        pending = ui.lifecycleScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                runCatching {
+                    val request = JSONObject().put("action", "images").put("id", source.markers)
+                        .put("enabled", enabled).put("path", ui.cacheDir.resolve("images").absolutePath)
+                    val result = JSONObject(MailEngine.request(request.toString()))
+                    if (!result.has("html")) source else source.copy(
+                        images = result.getString("html").takeIf { it.contains("<img ") },
+                        missing = result.optBoolean("missing", true))
+                }.getOrDefault(source)
+            }
+            if (payload !== source) return@launch
+            payload = updated
+            imageAction?.isEnabled = true
+            imageAction?.isVisible = updated.missing
+            if (updated.images != null && updated.images !== source.images) navigate(true)
+            if (enabled && updated.missing) ui.notice("Some images were unavailable")
+        }
+    }
+
+    private fun timestamp(millis: Long): String {
+        val time = java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        val flags = when (java.time.temporal.ChronoUnit.DAYS.between(time, java.time.LocalDate.now())) {
+            0L -> DateUtils.FORMAT_SHOW_TIME
+            in 1L..6L -> DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_WEEKDAY
+            else -> DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH
+        }
+        return DateUtils.formatDateTime(ui, millis, flags)
+    }
+
+    fun display(page: JSONObject, images: MenuItem) {
+        val row = page.getJSONArray("rows").getJSONObject(page.getInt("selected"))
+        val previous = current
+        current = page
+        imageAction = images
+        reply.bindAction(density, page.optBoolean("reply"), colors.primary, colors.primary) {
+            activePage()?.let(ui::reply)
+        }
+        if (previous === page || (previous != null && previous.opt("rich") === page.opt("rich") &&
+                previous.opt("body") === page.opt("body") && previous.opt("folder") == page.opt("folder") &&
+                previous.optJSONArray("rows")?.optJSONObject(previous.optInt("selected", -1))?.opt("key") == row.opt("key"))) {
+            images.isVisible = payload?.missing == true
+            images.isEnabled = pending?.isActive != true
+            return
+        }
+        reset()
+        val from = page.people("from").firstOrNull()
+        val email = from?.label("address").orEmpty().ifBlank { row.label("address") }.trim()
+        val name = from?.label("name").orEmpty().ifBlank { row.label("sender") }.trim()
+            .ifBlank { email.ifBlank { "Unknown sender" } }
+        recipient.text = page.recipientSummary(ui.model.activeUser)
+        subject.maxLines = 3
+        subject.text = row.label("subject").ifBlank { "(No subject)" }
+        senderHeading.bindSender(name, if (name.equals(email, true)) "" else email)
+        date.isVisible = !row.isNull("date")
+        date.text = if (date.isVisible) timestamp(row.getLong("date")) else ""
+        metadata.contentDescription = listOf(recipient.text, date.text, "Message details").filter { it.isNotEmpty() }.joinToString(", ")
+        val rich = page.label("rich")
+        val body = rich.ifEmpty { page.label("body") }
+        // Short text goes straight to the native view, without starting Chromium.
+        if (rich.isEmpty() && body.length <= 8192) {
+            text.text = body.substringAfter("\n\n")
+            plain.isVisible = true
+            plain.scrollTo(0, 0)
+            requestLayout()
+            return
+        }
+        pending = ui.lifecycleScope.launch {
+            val source = withContext(Dispatchers.Default) { Payload.prepare(body, rich.isNotEmpty()) }
+            payload = source
+            val web = browser ?: createBrowser().also { browser = it; addView(it, 0) }
+            web.alpha = 0f
+            web.isVisible = true
+            requestLayout()
+            if (source.missing) fetch(source, false)
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (width == 0 || (!plain.isVisible && payload == null) || header.height == documentInset) return
+        documentInset = header.height
+        if (plain.isVisible) {
+            if (text.paddingTop != documentInset) text.setPadding(dp(16), documentInset, dp(16), dp(24))
+        } else if (payload != null) navigate(document != null)
+    }
+
+    private fun navigate(keepPosition: Boolean) {
+        val web = browser ?: return
+        val source = payload ?: return
+        if (documentInset < 0) return
+        if (keepPosition && web.alpha > 0f) restoreOffset = web.scrollY
+        val inset = documentInset / resources.displayMetrics.density
+        fun color(value: Int) = "#%06x".format(value and 0xffffff)
+        val prefix = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';img-src data:">
+          <style>body{background:${color(colors.surface)};color:${color(colors.onSurface)};font:16px/1.5 sans-serif;
+          margin:0 16px 24px;padding-top:${inset}px;overflow-wrap:anywhere}a{color:${color(colors.primary)}}
+          img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}td,th{padding:5px 9px;text-align:start}
+          th{background:${color(colors.surfaceContainerHigh)}}</style><body>"""
+        revision++
+        val url = "https://reader.invalid/message/$revision"
+        document = Document(url, prefix, source)
+        web.loadUrl(url)
+    }
+
+    private fun reset() {
+        pending?.cancel()
+        pending = null
+        document = null
+        payload = null
+        documentInset = -1
+        restoreOffset = 0
+        browser?.apply { stopLoading(); isVisible = false }
+        plain.isVisible = false
+        text.text = ""
+        header.translationY = 0f
+    }
+
+    fun clear() {
+        current = null
+        imageAction = null
+        reset()
+    }
+
+    fun destroy() {
+        clear()
+        browser?.let { removeView(it); it.destroy() }
+    }
+}
+
+private const val IMAGE = "<!--bm-image:"
+
+private data class Payload(val body: String, val start: Int, val rich: Boolean,
+                           val markers: String, val images: String? = null, val missing: Boolean = markers.isNotEmpty()) {
+    companion object {
+        fun prepare(body: String, rich: Boolean): Payload {
+            val separator = if (rich) "</p>" else "\n\n"
+            val boundary = body.indexOf(separator)
+            val start = if (boundary < 0) 0 else boundary + separator.length
+            val markers = if (!rich) "" else buildString {
+                var at = start
+                repeat(32) {
+                    val next = body.indexOf(IMAGE, at)
+                    if (next < 0) return@buildString
+                    val end = body.indexOf("-->", next + IMAGE.length)
+                    if (end < 0) return@buildString
+                    at = end + 3
+                    append(body, next, at).append('\n')
+                }
+            }
+            return Payload(body, start, rich, markers)
+        }
+    }
+}
+
+/** WebView consumes this stream on its own worker. Keep only a bounded UTF-8 chunk in flight. */
+private class Document(val url: String, val prefix: String, val source: Payload) {
+    fun open(): InputStream {
+        val parts = sequence<InputStream> {
+            yield(prefix.byteInputStream())
+            with(source) {
+                if (!rich) yield("<div style='white-space:pre-wrap'>".byteInputStream())
+                var offset = start
+                var imageOffset = 0
+                while (offset < body.length) {
+                    val marker = if (images != null && imageOffset < images.length) body.indexOf(IMAGE, offset) else -1
+                    val limit = if (marker < 0) body.length else marker
+                    yieldChunks(body, offset, limit, !rich)
+                    if (marker < 0 || images == null) break
+                    val end = body.indexOf("-->", marker + IMAGE.length)
+                    val next = images.indexOf('\n', imageOffset)
+                    if (end < 0 || next < 0) break
+                    yieldChunks(images, imageOffset, next, false)
+                    imageOffset = next + 1
+                    offset = end + 3
+                }
+            }
+        }.iterator()
+        return SequenceInputStream(object : Enumeration<InputStream> {
+            override fun hasMoreElements() = parts.hasNext()
+            override fun nextElement() = parts.next()
+        })
+    }
+
+    private suspend fun SequenceScope<InputStream>.yieldChunks(value: String, start: Int, end: Int, escape: Boolean) {
+        var offset = start
+        while (offset < end) {
+            var next = minOf(offset + 16384, end)
+            if (next < end && value[next - 1].isHighSurrogate()) next--
+            val chunk = value.substring(offset, next)
+            yield((if (escape) TextUtils.htmlEncode(chunk) else chunk).byteInputStream())
+            offset = next
+        }
+    }
+}

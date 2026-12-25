@@ -152,6 +152,48 @@ class NativeDropdownFeedbackIntegrationTest {
         }
     }
 
+    @Test fun alignedLeadingSlotPreservesResourceFallbackAndExplicitPriorityInBothDirections() = scenario { f ->
+        main {
+            val anchor = f.control.view as NativeDropdown<*>
+            f.control.setLeadingIcon(android.R.drawable.ic_menu_search)
+            assertFalse(f.group.isExpanded)
+            val fallback = anchor.getChildAt(anchor.childCount - 1)
+            val explicit = View(f.activity)
+            val density = f.activity.resources.displayMetrics.density
+            fun dp(value: Int) = (value * density).roundToInt()
+            fun layout(width: Int) {
+                val height = dp(64)
+                anchor.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                anchor.layout(0, 0, width, height)
+            }
+            anchor.alignLeadingToAnchor = true
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                anchor.layoutDirection = direction
+                val wide = dp(280)
+                layout(wide)
+                assertEquals(dp(32), fallback.measuredWidth)
+                assertEquals(if (direction == View.LAYOUT_DIRECTION_RTL) wide - dp(12) - dp(32)
+                    else dp(12), fallback.left)
+                val narrow = dp(120)
+                layout(narrow)
+                assertEquals("Resource decoration yields on narrow aligned rows", 0, fallback.measuredWidth)
+                anchor.bindOptionContent(NativeDropdownOptionContent(leading = explicit))
+                layout(narrow)
+                assertNull(fallback.parent)
+                assertSame(anchor, explicit.parent)
+                assertEquals(dp(32), explicit.measuredWidth)
+                anchor.bindOptionContent(null)
+                layout(wide)
+                assertNull(explicit.parent)
+                assertSame(anchor, fallback.parent)
+                assertEquals(dp(32), fallback.measuredWidth)
+            }
+            anchor.alignLeadingToAnchor = false
+            anchor.requestLayout()
+        }
+    }
+
     @Test fun linearEndsKeepOriginalLabelsAndBoundedMountedRowsInLightAndDark() {
         for (dark in listOf(false, true)) for (initial in listOf(0, 39)) {
             scenario(dark, initial, count = 40) { f -> main {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="email_launcher_background">#181818</color>
+    <color name="email_launcher_accent">#FFFFFF</color>
+    <color name="email_launcher_main">#FFFFFF</color>
+</resources>
