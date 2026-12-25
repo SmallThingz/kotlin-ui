@@ -43,6 +43,15 @@ open class InjectAppearance(private val context: Context, val theme: InjectTheme
         }
     }
 
+    /** Keep the shared palette's edge treatment without platform scrollbar overlays. */
+    fun scrollViewport(content: View, fill: Boolean = false) = ScrollView(content.context).apply {
+        bindScrollAppearance(this)
+        isVerticalScrollBarEnabled = false
+        isHorizontalScrollBarEnabled = false
+        isFillViewport = fill
+        addView(content)
+    }
+
     fun icon(icon: MaterialRoundedIcon, tint: Int = scheme.muted) =
         MaterialRoundedIconDrawable(icon, density.density, tint)
 

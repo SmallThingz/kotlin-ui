@@ -120,6 +120,37 @@ class InjectPluginVisualsIntegrationTest {
         }
     }
 
+    @Test fun pluginVersionPillAndViewportKeepSharedNativeGeometry() = main {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (dark in listOf(false, true)) {
+            val ui = InjectAppearance(context, InjectDesign.theme(context, dark))
+            val pill = InjectPluginVersionPill(context, ui)
+            val detail = pill.getChildAt(1) as ParagraphView
+            val width = 240
+            fun measure() = pill.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            pill.bind("12345678901234567890", false, "First\nSecond", true)
+            measure()
+            assertEquals(View.VISIBLE, detail.visibility)
+            assertEquals(width, pill.measuredWidth)
+            assertTrue(pill.getChildAt(0).measuredWidth <= width * 2 / 3)
+            assertFalse(detail.getText().contains('\n'))
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, pill.importantForAccessibility)
+            pill.bind("2", true, "Summary", false)
+            assertEquals(View.INVISIBLE, detail.visibility)
+            pill.bind("2", true, null, true)
+            measure()
+            assertEquals(View.GONE, detail.visibility)
+            assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, pill.getChildAt(0).layoutParams.width)
+            val content = View(context)
+            val scroll = ui.scrollViewport(content, fill = true)
+            assertSame(content, scroll.getChildAt(0))
+            assertTrue(scroll.isFillViewport)
+            assertFalse(scroll.isVerticalScrollBarEnabled)
+            assertFalse(scroll.isHorizontalScrollBarEnabled)
+        }
+    }
+
     private fun descendants(view: View): List<View> = buildList {
         add(view)
         if (view is ViewGroup) for (i in 0 until view.childCount) addAll(descendants(view.getChildAt(i)))
