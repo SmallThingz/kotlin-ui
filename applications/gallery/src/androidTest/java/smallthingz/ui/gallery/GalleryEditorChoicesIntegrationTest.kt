@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.LinearLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
@@ -16,6 +17,9 @@ import smallthingz.ui.components.ChoiceArrangement
 import smallthingz.ui.components.NativeChip
 import smallthingz.ui.components.NativeChoice
 import smallthingz.ui.components.NativeChoiceSemantics
+import smallthingz.ui.components.NativeText
+import smallthingz.ui.components.NativeTextRole
+import smallthingz.ui.text.NativeTypographyRole
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -117,6 +121,90 @@ class GalleryEditorChoicesIntegrationTest {
         val fullRow = rows.first().sortedBy { it.left }
         assertEquals("Cells fill the row start", group.paddingLeft, fullRow.first().left)
         assertEquals("Cells fill the row end", group.width - group.paddingRight, fullRow.last().right)
+    }
+
+    @Test fun groupedChooserOpensAtCleanEdgeAndKeepsTheFullNativeScrollRange() = onMain {
+        for ((font, width) in listOf(1f to 363, 2f to 220)) for (rtl in listOf(false, true)) {
+            val context = context(font, dpi = 421)
+            val colors = GalleryDesign.palette(context, true)
+            val palette = colors.pageControls
+            val finish = GalleryEditorChoices(context, palette, GalleryEditorChoiceKind.FINISH)
+            val ai = GalleryEditorChoices(context, palette, GalleryEditorChoiceKind.AI)
+            val finishOptions = options(GalleryEditorChoiceKind.FINISH) +
+                NativeChoice("reset", "Reset edits", icon = ColorDrawable(Color.WHITE), enabled = false)
+            val aiOptions = options(GalleryEditorChoiceKind.AI)
+            finish.bind(finishOptions, null)
+            ai.bind(aiOptions, null)
+            val reset = checkNotNull(finish.choiceView("reset"))
+            val aiCells = chips(ai, aiOptions)
+            fun heading(label: String) = NativeText(context, palette,
+                GalleryDesign.textStyle(NativeTypographyRole.LABEL_LARGE), NativeTextRole.MUTED).apply {
+                text = label
+                isAccessibilityHeading = true
+                setPaddingRelative(dp(8), dp(8), dp(8), dp(4))
+            }
+            val finishHeading = heading("Finish")
+            val aiHeading = heading("AI tools")
+            val finishSection = GalleryEditorChoiceSection(context, finishHeading, finish, colors.surfaceContainer)
+            val aiSection = GalleryEditorChoiceSection(context, aiHeading, ai, colors.surfaceContainer)
+            val column = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, 0, 0, dp(8))
+                addView(finishSection, LinearLayout.LayoutParams(-1, -2))
+                addView(aiSection, LinearLayout.LayoutParams(-1, -2))
+            }
+            val scroll = GalleryEditorChoicesScrollView(context, palette).apply {
+                layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                addView(column)
+            }
+            fun place(cap: Int) {
+                scroll.measure(View.MeasureSpec.makeMeasureSpec(scroll.dp(width), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST))
+                scroll.layout(0, 0, scroll.measuredWidth, scroll.measuredHeight)
+            }
+            try {
+                place(scroll.dp(2000))
+                assertFalse(scroll.canScrollVertically(1))
+                assertEquals(column.height, scroll.height)
+                val finishBottom = finishSection.bottom
+                val headingCut = aiSection.top + aiHeading.height / 2
+                val firstRowBottom = aiSection.top + aiHeading.height + aiCells.first().bottom
+                place(firstRowBottom)
+                assertEquals("An entire heading and row may show", firstRowBottom, scroll.height)
+                place(firstRowBottom - 1)
+                assertEquals("A heading alone is insufficient", finishBottom, scroll.height)
+                place(headingCut)
+                assertEquals("A partial heading is withheld at the opening extent", finishBottom, scroll.height)
+                assertEquals(0, scroll.scrollY)
+                assertTrue(scroll.isVerticalScrollBarEnabled)
+                assertFalse(scroll.isScrollbarFadingEnabled)
+                val recipeGutter = GalleryDesign.appearance.scrollIndicator.contentGutterPx(context.resources.displayMetrics.density)
+                assertEquals(maxOf(recipeGutter, scroll.verticalScrollbarWidth + 1), scroll.paddingRight)
+                assertEquals(0, scroll.paddingLeft)
+                assertTrue(scroll.canScrollVertically(1))
+                assertFalse(reset.isEnabled)
+                assertSame(reset, finish.choiceView("reset"))
+                assertTrue(aiHeading.isAccessibilityHeading)
+                for ((index, cell) in aiCells.withIndex()) {
+                    val bounds = Rect(0, 0, cell.width, cell.height)
+                    scroll.offsetDescendantRectToMyCoords(cell, bounds)
+                    scroll.scrollTo(0, bounds.bottom - scroll.height)
+                    assertTrue("AI choice $index can scroll fully into view",
+                        bounds.top >= scroll.scrollY && bounds.bottom <= scroll.scrollY + scroll.height)
+                    assertSame(cell, ai.choiceView(aiOptions[index].id))
+                }
+                val offset = scroll.scrollY
+                place(headingCut)
+                assertEquals("Measuring the same opening edge must not reset the offset", offset, scroll.scrollY)
+                place(finishHeading.height / 2)
+                assertEquals("With no preceding group keep the available viewport",
+                    finishHeading.height / 2, scroll.height)
+            } finally {
+                scroll.close()
+                finish.close()
+                ai.close()
+            }
+        }
     }
 
     @Test fun sixUnequalRetouchLabelsFillAlignedColumnsAtNormalWidths() = onMain {

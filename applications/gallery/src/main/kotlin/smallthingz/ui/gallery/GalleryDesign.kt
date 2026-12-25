@@ -2,6 +2,9 @@ package smallthingz.ui.gallery
 
 import android.content.Context
 import android.graphics.drawable.Drawable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RotateDrawable
 import smallthingz.ui.components.NativeChoiceColor
@@ -11,6 +14,7 @@ import smallthingz.ui.components.NativeColorScheme
 import smallthingz.ui.components.NativeDarkSurfacePreset
 import smallthingz.ui.components.NativeGrainPreset
 import smallthingz.ui.components.NativeTextStyle
+import smallthingz.ui.components.NativeSurfaceStyle
 import smallthingz.ui.components.NativeMaterialButtonStyle
 import smallthingz.ui.components.nativeTextStyle
 import smallthingz.ui.components.srgbColorWithAlpha
@@ -60,6 +64,27 @@ object GalleryDesign {
      */
     fun navigationPalette(palette: ControlPalette): ControlPalette =
         palette.copy(selection = srgbColorWithAlpha(palette.selection, .56f))
+
+    /** Media tiles keep a subdued token-derived seam; keyboard focus remains fully opaque.
+     * The caller supplies selection fill and omits the resting seam for selected tiles.
+     * This recipe is bound with retained cells, never evaluated from their drawing path.
+     */
+    fun libraryGridTileSurface(fill: Int, restingOutline: Int?, focusOutline: Int): NativeSurfaceStyle =
+        NativeSurfaceStyle(fill, cornerRadiusDp = 0f,
+            outlineColor = restingOutline?.let { srgbColorWithAlpha(it, (it ushr 24) / 255f * .5f) },
+            outlineWidthDp = 1f, focusOutlineColor = focusOutline, focusOutlineWidthDp = 2f)
+
+    /** Browse headings show the date alone; selection reveals the total and caller-owned status.
+     * Spoken plural counts and heading/input semantics remain with the route's resource owner.
+     */
+    fun libraryDateHeading(date: String, itemCount: Int, selectionStatus: String?, mutedInk: Int): CharSequence {
+        if (selectionStatus == null) return date
+        val count = itemCount.toString()
+        val countStart = date.length + 4
+        return SpannableString("$date    $count" + if (selectionStatus.isNotEmpty()) "    $selectionStatus" else "").apply {
+            setSpan(ForegroundColorSpan(mutedInk), countStart, countStart + count.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
 
     val actionTextStyle = appearance.typography[NativeTypographyRole.LABEL_LARGE]
     val libraryHeadingTextStyle = appearance.typography[NativeTypographyRole.TITLE_MEDIUM]

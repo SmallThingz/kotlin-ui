@@ -1,61 +1,124 @@
 package smallthingz.ui.gallery
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import smallthingz.ui.common.NativeSurfaceInputAdmission
 import smallthingz.ui.components.NativeMenuAccessibilityTestActivity
 import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class GalleryLibraryChromeLayoutIntegrationTest {
-    @Test fun goneAccessReflowsFilterAndTraversalWithoutReplacingChildren() = withActivity { activity ->
-        val chrome = TestChrome(activity).apply { layoutDirection = View.LAYOUT_DIRECTION_LTR }
-        chrome.bind()
-        activity.setContentView(chrome)
-        assertTrue(chrome.isAttachedToWindow)
+    @Test fun optionalCommandsOverflowAndReturnWithoutAddingRowsOrReplacingViews() = withActivity { activity ->
+        for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+            val chrome = TestChrome(activity).apply { layoutDirection = direction }
+            chrome.bind()
+            activity.setContentView(chrome)
+            val rowHeight = dp(activity, 48) + 2 * dp(activity, 2)
 
-        val topRowHeight = dp(activity, 48) + 2 * dp(activity, 2)
-        val accessRowHeight = dp(activity, 4) + dp(activity, 36)
-        val filterHeight = dp(activity, 48)
-        val originalChildren = List(chrome.childCount) { chrome.getChildAt(it) }
+            place(chrome, dp(activity, 600))
+            assertEquals(rowHeight, chrome.height)
+            assertTraversal(chrome.leading, chrome.heading, chrome.access, chrome.filter, chrome.action)
+            assertEquals(View.VISIBLE, chrome.access.visibility)
+            assertEquals(View.VISIBLE, chrome.filter.visibility)
 
-        fun assertReservedRows() {
-            place(chrome, dp(activity, 360))
-            assertEquals(topRowHeight + accessRowHeight + filterHeight, chrome.height)
-            assertEquals(topRowHeight + accessRowHeight, chrome.filter.top)
-            assertTraversal(chrome.leading, chrome.heading, chrome.action, chrome.access, chrome.filter)
+            chrome.access.isFocusableInTouchMode = true
+            chrome.action.isFocusableInTouchMode = true
+            assertTrue(chrome.access.requestFocusFromTouch())
+            place(chrome, dp(activity, 200))
+            assertSame(chrome.action, chrome.findFocus())
+            assertEquals(rowHeight, chrome.height)
+            assertEquals(View.GONE, chrome.access.visibility)
+            assertEquals(View.GONE, chrome.filter.visibility)
+            assertTrue(chrome.overflows(chrome.access))
+            assertTrue(chrome.overflows(chrome.filter))
+            assertTraversal(chrome.leading, chrome.heading, chrome.action)
+            assertTrue(if (direction == View.LAYOUT_DIRECTION_LTR) chrome.heading.right <= chrome.action.left
+                else chrome.action.right <= chrome.heading.left)
+
+            chrome.setFilterAvailable(false)
+            assertTrue(!chrome.overflows(chrome.filter))
+            place(chrome, dp(activity, 600))
+            assertEquals(rowHeight, chrome.height)
+            assertEquals(View.VISIBLE, chrome.access.visibility)
+            assertSame(chrome, chrome.filter.parent)
+            assertEquals(View.GONE, chrome.filter.visibility)
+            assertTraversal(chrome.leading, chrome.heading, chrome.access, chrome.action)
+        }
+    }
+
+    @Test fun overflowDoesNotTakeFocusFromDetachedHiddenInactiveOrIneligibleChrome() = withActivity { activity ->
+        val host = focusFallback(activity)
+        activity.setContentView(host)
+
+        fun exercise(attach: Boolean, changeState: (TestChrome) -> Unit) {
+            val chrome = focusableChrome(activity)
+            val parent = if (attach) host else focusFallback(activity)
+            mount(parent, chrome)
+            place(chrome, dp(activity, 600))
+            assertTrue(chrome.access.requestFocusFromTouch())
+            assertSame(chrome.access, chrome.findFocus())
+            changeState(chrome)
+            place(chrome, dp(activity, 200))
+            assertTrue(chrome.overflows(chrome.access))
+            assertFalse(chrome.action.isFocused)
+            parent.removeView(chrome)
         }
 
-        assertReservedRows()
-        chrome.access.visibility = View.GONE
-        place(chrome, dp(activity, 360))
-        assertEquals(topRowHeight, chrome.height)
-        assertEquals(chrome.leading.top, chrome.filter.top)
-        assertEquals(chrome.leading.right + dp(activity, 4), chrome.filter.left)
-        assertTraversal(chrome.leading, chrome.filter, chrome.heading, chrome.action)
+        exercise(attach = false) { assertFalse(it.isAttachedToWindow) }
+        exercise(attach = true) { it.visibility = View.INVISIBLE }
+        exercise(attach = true) {
+            assertTrue(it.isShown && it.hasWindowFocus())
+            it.ownsInput = false
+        }
+        exercise(attach = true) {
+            assertTrue(it.isShown && it.hasWindowFocus())
+            it.action.isEnabled = false
+        }
+    }
 
-        // At this width the filter still needs a row, but its traversal must skip the access ID.
-        place(chrome, dp(activity, 240))
-        assertEquals(topRowHeight + filterHeight, chrome.height)
-        assertEquals(topRowHeight, chrome.filter.top)
-        assertTraversal(chrome.leading, chrome.heading, chrome.action, chrome.filter)
-
-        chrome.access.visibility = View.VISIBLE
-        assertReservedRows()
-        chrome.access.visibility = View.INVISIBLE
-        assertReservedRows()
-        assertEquals(originalChildren.size, chrome.childCount)
-        originalChildren.forEachIndexed { index, child -> assertSame(child, chrome.getChildAt(index)) }
-        assertSame(chrome, chrome.access.parent)
+    @Test fun coveredChromeDoesNotTransferFocusToOverflow() = withWindow { activity ->
+        lateinit var chrome: TestChrome
+        var cover: Dialog? = null
+        try {
+            main {
+                chrome = focusableChrome(activity)
+                val host = focusFallback(activity)
+                activity.setContentView(host)
+                mount(host, chrome)
+                place(chrome, dp(activity, 600))
+                assertTrue(chrome.access.requestFocusFromTouch())
+                cover = Dialog(activity).also {
+                    it.setContentView(View(activity))
+                    it.show()
+                }
+            }
+            awaitWindowFocus(activity, focused = false)
+            main {
+                assertTrue(chrome.isShown && chrome.isAttachedToWindow)
+                assertFalse(chrome.hasWindowFocus())
+                assertSame(chrome.access, chrome.findFocus())
+                place(chrome, dp(activity, 200))
+                assertTrue(chrome.overflows(chrome.access))
+                assertFalse(chrome.action.isFocused)
+            }
+        } finally {
+            main { cover?.dismiss() }
+        }
     }
 
     @Test fun emptyChromeMeasuresAndDeferredBindingPopulatesTheSameInstance() = withActivity { activity ->
@@ -88,7 +151,7 @@ class GalleryLibraryChromeLayoutIntegrationTest {
 
         chrome.bind()
         place(chrome, width)
-        assertEquals(dp(activity, 52), chrome.minimumHeight)
+        assertEquals(dp(activity, 48) + 2 * dp(activity, 2), chrome.height)
         assertTrue(chrome.heading.width > 0 && chrome.heading.height > 0)
         assertEquals(dp(activity, 48), chrome.action.width)
         assertEquals(dp(activity, 48), chrome.action.height)
@@ -96,14 +159,21 @@ class GalleryLibraryChromeLayoutIntegrationTest {
         assertSame(chrome, chrome.action.parent)
     }
 
-    private class TestChrome(context: Context) : GalleryLibraryChromeLayout(context) {
+    private class TestChrome(context: Context) : GalleryLibraryChromeLayout(context), NativeSurfaceInputAdmission {
+        var ownsInput = true
+        override fun admitsSurfaceInput(descendant: View) = ownsInput
+
         val leading = slot(context, 48, 48)
         val heading = slot(context, 80, 24)
         val action = slot(context, 48, 48)
         val access = slot(context, 240, 36)
         val filter = slot(context, 48, 48)
 
-        fun bind() = bindChromeViews(leading, heading, listOf(action), access, filter, brandedRoot = true)
+        fun bind() = bindChromeViews(leading, heading, action, search = null,
+            optionalActions = listOf(access, filter), optionalLeading = false, centered = true)
+
+        fun overflows(view: View) = isInChromeOverflow(view)
+        fun setFilterAvailable(available: Boolean) = setOptionalActionAvailable(filter, available)
     }
 
     private fun assertTraversal(vararg views: View) {
@@ -117,16 +187,45 @@ class GalleryLibraryChromeLayoutIntegrationTest {
         chrome.layout(0, 0, chrome.measuredWidth, chrome.measuredHeight)
     }
 
-    private fun withActivity(action: (Activity) -> Unit) {
+    private fun focusableChrome(context: Context) = TestChrome(context).apply {
+        bind()
+        access.isFocusableInTouchMode = true
+        action.isFocusableInTouchMode = true
+    }
+
+    private fun focusFallback(context: Context) = FrameLayout(context).apply {
+        isFocusableInTouchMode = true
+        descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+    }
+
+    private fun mount(host: FrameLayout, chrome: TestChrome) {
+        host.addView(chrome, FrameLayout.LayoutParams(dp(host.context, 600), ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun withActivity(action: (Activity) -> Unit) = withWindow { activity -> main { action(activity) } }
+
+    private fun withWindow(action: (Activity) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val intent = Intent(instrumentation.context, NativeMenuAccessibilityTestActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = instrumentation.startActivitySync(intent)
         try {
-            main { action(activity) }
+            awaitWindowFocus(activity, focused = true)
+            action(activity)
         } finally {
             main { activity.finish() }
         }
+    }
+
+    private fun awaitWindowFocus(activity: Activity, focused: Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        do {
+            var matches = false
+            main { matches = activity.window.decorView.hasWindowFocus() == focused }
+            if (matches) return
+            SystemClock.sleep(20)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Activity window focus did not become $focused")
     }
 
     private fun main(action: () -> Unit) {

@@ -229,6 +229,14 @@ class GalleryHealDecisionRow(context: Context, private val cancelAction: Button,
             cancelTop + cancelAction.measuredHeight)
     }
 
+    /** Apply is aligned END inside its padding-free slot. Include the actual gap to Cancel. */
+    internal fun measuredComparisonBoundary(): Int? {
+        if (!compact || cancelAction.visibility != VISIBLE || applyAction.visibility != VISIBLE) return null
+        val occupied = applyAction.measuredWidth + 2 * halfGap + cancelAction.measuredWidth
+        return if (layoutDirection == LAYOUT_DIRECTION_RTL) paddingLeft + occupied
+            else measuredWidth - paddingRight - occupied
+    }
+
     /** Logical start of the actual compact targets, never their larger reserved slots. */
     internal fun comparisonBoundary(): Int? {
         if (!compact || cancelAction.visibility != VISIBLE || applyAction.visibility != VISIBLE) return null
@@ -248,12 +256,58 @@ class GalleryHealDecisionGroup(context: Context, private val comparisonRow: View
         addView(decisionRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
+    /** In a bottom dock the canvas reservation is external to the decision rows. */
+    var wrapToContent: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+    /** Reserve the narrower ready slot while a comparison can move beside the decisions.
+     * A permanently stacked comparison uses the complete width of its own row. */
+    var reserveInlineComparisonWidth: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            requestLayout()
+        }
+
+    private var fittedComparison: android.graphics.Rect? = null
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        fittedComparison = null
+        val adaptive = comparisonRow as? GalleryHealComparisonRow
+        adaptive?.decisionSlotWidth = comparisonRow.measuredWidth
+        val fitDock = wrapToContent && MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.EXACTLY
+        if (!fitDock && (adaptive == null || !reserveInlineComparisonWidth)) return
+        val decisions = decisionRow as? GalleryHealDecisionRow ?: return
+        val boundary = decisions.measuredComparisonBoundary() ?: return
+        val rowTop = paddingTop
+        val desiredHeight = rowTop + decisions.measuredHeight + paddingBottom
+        val bounds = comparisonBounds(measuredWidth, desiredHeight, paddingLeft + boundary,
+            rowTop, decisions.measuredHeight) ?: return
+        // Pending and ready share this decision budget even before the panel bottom-anchors
+        // the row. Enabling Apply or placing the row at pre-draw must not swap a focused control.
+        adaptive?.decisionSlotWidth = bounds.width()
+        if (!fitDock) return
+        fittedComparison = bounds
+        setMeasuredDimension(measuredWidthAndState,
+            resolveSizeAndState(desiredHeight, heightMeasureSpec, measuredState shl MEASURED_HEIGHT_STATE_SHIFT))
+    }
+
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        // Only extendDecisionTo gives this group extra laid-out height. Ordinary parent
-        // layout uses measuredHeight again, so no gap survives a return to natural flow.
-        val extra = (height - measuredHeight).coerceAtLeast(0)
-        if (extra > 0) decisionRow.offsetTopAndBottom(extra)
+        val bounds = fittedComparison
+        if (bounds != null) {
+            decisionRow.offsetTopAndBottom(paddingTop - decisionRow.top)
+            comparisonRow.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        } else {
+            // Only extendDecisionTo gives this group extra laid-out height.
+            val extra = (height - measuredHeight).coerceAtLeast(0)
+            if (extra > 0) decisionRow.offsetTopAndBottom(extra)
+        }
+        (comparisonRow as? GalleryHealComparisonRow)?.finishPlacement()
     }
 
     private fun reservedRowGap(reservedBottom: Int): Int {
@@ -289,36 +343,50 @@ class GalleryHealDecisionGroup(context: Context, private val comparisonRow: View
      * restores the original frames before every new placement; no reparenting or translation.
      */
     private fun placeComparisonBesideDecisions() {
-        val comparison = comparisonRow as? GalleryActionRow ?: return
         val decisions = decisionRow as? GalleryHealDecisionRow ?: return
-        if (comparison.visibility != VISIBLE || decisions.visibility != VISIBLE ||
-            comparison.childCount != 1 || comparison.layoutDirection != decisions.layoutDirection ||
-            decisions.layoutDirection != layoutDirection) return
         val boundary = decisions.comparisonBoundary() ?: return
-        val choice = comparison.getChildAt(0) as? TextView ?: return
-        val label = choice.layout ?: return
+        val bounds = comparisonBounds(width, height, decisions.left + boundary, decisions.top, decisions.height) ?: return
+        comparisonRow.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        (comparisonRow as? GalleryHealComparisonRow)?.finishPlacement()
+    }
+
+    private fun comparisonBounds(groupWidth: Int, groupHeight: Int, boundary: Int,
+        decisionTop: Int, decisionHeight: Int): android.graphics.Rect? {
+        val adaptive = comparisonRow as? GalleryHealComparisonRow
+        val comparison = adaptive?.compactRow ?: (comparisonRow as? GalleryActionRow) ?: return null
+        val decisions = decisionRow
+        if (comparisonRow.visibility != VISIBLE || decisions.visibility != VISIBLE ||
+            comparison.childCount != 1 || comparison.layoutDirection != decisions.layoutDirection ||
+            decisions.layoutDirection != layoutDirection) return null
+        val choice = comparison.getChildAt(0) as? TextView ?: return null
+        val label = choice.layout ?: return null
         val target = (48f * resources.displayMetrics.density).roundToInt()
         if (choice.visibility != VISIBLE || choice.measuredWidth < target || choice.measuredHeight < target ||
             label.lineCount != 1 || label.getEllipsisCount(0) != 0 ||
             label.getLineEnd(0) != label.text.length ||
-            label.getLineWidth(0) > choice.measuredWidth - choice.compoundPaddingLeft - choice.compoundPaddingRight) return
-        val childParams = choice.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+            label.getLineWidth(0) > choice.measuredWidth - choice.compoundPaddingLeft - choice.compoundPaddingRight) return null
+        val childParams = choice.layoutParams as? ViewGroup.MarginLayoutParams ?: return null
         childParams.resolveLayoutDirection(comparison.layoutDirection)
-        val rowWidth = comparison.paddingLeft + childParams.leftMargin + choice.measuredWidth +
+        val compactWidth = comparison.paddingLeft + childParams.leftMargin + choice.measuredWidth +
             childParams.rightMargin + comparison.paddingRight
-        val rowHeight = comparison.measuredHeight
-        if (rowWidth < comparison.minimumWidth || rowWidth > comparison.measuredWidth ||
-            rowHeight > decisions.height) return
+        val rowHeight = comparisonRow.measuredHeight
+        if (compactWidth < comparison.minimumWidth || compactWidth > comparison.measuredWidth ||
+            rowHeight > decisionHeight) return null
         val gap = (comparison.gapDp * resources.displayMetrics.density).roundToInt().coerceAtLeast(0)
-        val rowLeft = decisions.left + boundary + if (layoutDirection == LAYOUT_DIRECTION_RTL) gap
-            else -gap - rowWidth
-        val rowTop = decisions.top + (decisions.height - rowHeight) / 2
-        val params = comparison.layoutParams as ViewGroup.MarginLayoutParams
+        val rtl = layoutDirection == LAYOUT_DIRECTION_RTL
+        val params = comparisonRow.layoutParams as ViewGroup.MarginLayoutParams
         params.resolveLayoutDirection(layoutDirection)
+        val available = (if (rtl) groupWidth - paddingRight - params.rightMargin - boundary
+            else boundary - paddingLeft - params.leftMargin) - gap
+        val legacyWidth = compactWidth + (adaptive?.let { it.paddingLeft + it.paddingRight } ?: 0)
+        if (legacyWidth > available) return null
+        val rowWidth = adaptive?.pairWidth?.takeIf { it in 1..available } ?: legacyWidth
+        val rowLeft = if (rtl) boundary + gap else boundary - gap - rowWidth
+        val rowTop = decisionTop + (decisionHeight - rowHeight) / 2
         if (rowLeft < paddingLeft + params.leftMargin ||
-            rowLeft + rowWidth > width - paddingRight - params.rightMargin ||
+            rowLeft + rowWidth > groupWidth - paddingRight - params.rightMargin ||
             rowTop < paddingTop + params.topMargin ||
-            rowTop + rowHeight > height - paddingBottom - params.bottomMargin) return
-        comparison.layout(rowLeft, rowTop, rowLeft + rowWidth, rowTop + rowHeight)
+            rowTop + rowHeight > groupHeight - paddingBottom - params.bottomMargin) return null
+        return android.graphics.Rect(rowLeft, rowTop, rowLeft + rowWidth, rowTop + rowHeight)
     }
 }
