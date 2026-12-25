@@ -195,6 +195,13 @@ open class ReverbBrowserChrome(context: Context, private var chromeTheme: Reverb
         field.copy(outlined = false, filled = true, radiusDp = 24f, minHeightDp = 48f,
             startPaddingDp = 48f, endPaddingDp = 12f, verticalPaddingDp = 8f)).apply {
         hint = addressHint
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        setSingleLine(true)
+        setSelectAllOnFocus(true)
+        textDirection = View.TEXT_DIRECTION_LOCALE
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        isSaveEnabled = false
+        imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         includeFontPadding = false
     }
@@ -346,6 +353,20 @@ open class ReverbBrowserChrome(context: Context, private var chromeTheme: Reverb
         }
     }
     /** Renderer and shared panels are semantic content slots, not caller-configurable geometry. */
+    fun bindAddressDirection(draft: Boolean) {
+        addressEditor.textDirection = when {
+            addressEditor.text.isNullOrEmpty() -> View.TEXT_DIRECTION_LOCALE
+            addressEditor.hasFocus() || draft -> View.TEXT_DIRECTION_FIRST_STRONG
+            else -> View.TEXT_DIRECTION_LTR
+        }
+    }
+
+    fun alignAddressOrigin(committed: String?) {
+        val field = addressEditor
+        if (committed != null && field.scrollX != 0 && !field.hasFocus() &&
+            android.text.TextUtils.equals(field.text, committed)) field.scrollTo(0, field.scrollY)
+    }
+
     fun attachRenderer(renderer: View) { pageHost.addView(renderer, FrameLayout.LayoutParams(-1, -1)) }
     fun attachStartPage(content: ReverbBrowserChromeStartPage) { pageHost.addView(content, FrameLayout.LayoutParams(-1, -1)) }
     fun attachFailurePage(content: ReverbBrowserChromeFailurePage) { pageHost.addView(content, FrameLayout.LayoutParams(-1, -1)) }

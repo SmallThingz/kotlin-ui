@@ -98,3 +98,60 @@ class ReverbBrowserChromeUndoNotice(context: Context, theme: ReverbTheme, messag
     }
     private fun dp(value: Int) = (value * density).roundToInt()
 }
+
+data class ReverbAddressMatch(val title: String, val detail: String?, val history: Boolean, val editLabel: String?)
+
+/** The ranked index stays stable across toolbar placement and accessibility actions. */
+fun addressMatchIndices(count: Int, atBottom: Boolean): IntProgression =
+    if (atBottom) count - 1 downTo 0 else 0 until count
+
+class ReverbAddressSuggestions(
+    chrome: ReverbBrowserChrome, theme: ReverbTheme, matches: List<ReverbAddressMatch>,
+    searchIcon: Int, historyIcon: Int, animateEntrance: Boolean,
+    select: (Int) -> Unit, edit: (Int) -> Unit,
+) : AutoCloseable {
+    private val context = chrome.context
+    private val panel = ReverbBrowserChromeControlsScroll(context, theme)
+    private val rows = ReverbBrowserPanelLayout(context)
+    private val owned = mutableListOf<ReverbBrowserPanelSettingRow>()
+
+    init {
+        val environment = ReverbEnvironment(theme.density, theme.fontResolver, theme.palette)
+        panel.showBrowserDisclosure(true, chrome.toolbarAtBottom)
+        panel.isVerticalScrollBarEnabled = false
+        panel.addView(rows)
+        for (index in addressMatchIndices(matches.size, chrome.toolbarAtBottom)) {
+            val match = matches[index]
+            val icon = context.getDrawable(if (match.history) historyIcon else searchIcon)
+            val row = ReverbBrowserPanelSettingRow(context, theme,
+                ReverbBrowserPanelSetting(match.title, match.detail, icon = icon, actionId = index.toString())) {
+                select(index)
+            }
+            for (label in listOf(row.titleView, row.detailView)) {
+                label.maxLines = 1
+                label.ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            if (match.history) row.detailView.textDirection = android.view.View.TEXT_DIRECTION_LTR
+            match.editLabel?.let { label ->
+                val button = ReverbStandardIconButtonView(context, environment, { panel })
+                button.bind(environment, ReverbIcon.Edit, label, true, theme.palette.ink, theme.palette.ink) { edit(index) }
+                row.setAccessory(button)
+            }
+            owned.add(row)
+            rows.addView(row)
+        }
+        chrome.pageHost.addView(panel)
+        if (animateEntrance) {
+            panel.alpha = 0f
+            panel.animate().alpha(1f).setDuration(100).start()
+        }
+    }
+
+    override fun close() {
+        panel.animate().cancel()
+        (panel.parent as? FrameLayout)?.removeView(panel)
+        owned.forEach { it.close() }
+        owned.clear()
+        rows.close()
+    }
+}

@@ -213,3 +213,11 @@ class ReverbTitledTopBarLayoutTest {
         }
     }
 }
+
+class ReverbAddressSuggestionsTest {
+    @Test fun bestMatchStaysAdjacentToEitherToolbar() {
+        assertEquals(listOf(0, 1, 2), addressMatchIndices(3, false).toList())
+        assertEquals(listOf(2, 1, 0), addressMatchIndices(3, true).toList())
+        assertTrue(addressMatchIndices(0, true).none())
+    }
+}
