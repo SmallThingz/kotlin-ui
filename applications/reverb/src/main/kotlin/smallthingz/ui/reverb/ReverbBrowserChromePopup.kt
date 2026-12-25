@@ -44,6 +44,16 @@ internal class ReverbBrowserChromeResponse {
     val answering get() = !retired && selected != null
 }
 
+/** Reveal the adjacent strip once after layout without requesting focus or
+ * resetting the user's later scroll on popup reflow. */
+internal fun revealInitialBottomNavigation(scroll: ScrollView, body: View, admitted: () -> Boolean) {
+    scroll.doOnLayout {
+        scroll.post {
+            if (admitted()) scroll.scrollTo(0, (body.height - scroll.height).coerceAtLeast(0))
+        }
+    }
+}
+
 /** Shared anchored browser menu. No application View or layout recipe is accepted. */
 class ReverbBrowserChromePopup(
     private val anchor: View,
@@ -156,15 +166,7 @@ class ReverbBrowserChromePopup(
         return try {
             if (!position()) { close(); false } else {
                 panel.expanded(true)
-                if (trailingNavigation) scroll.doOnLayout {
-                    // A tall menu can scroll. Reveal the adjacent strip once
-                    // after initial layout, without requesting keyboard focus
-                    // or resetting the user's later scroll on popup reflow.
-                    scroll.post {
-                        if (!closed && window.isShowing)
-                            scroll.scrollTo(0, (body.height - scroll.height).coerceAtLeast(0))
-                    }
-                }
+                if (trailingNavigation) revealInitialBottomNavigation(scroll, body) { !closed && window.isShowing }
                 true
             }
         } catch (failure: WindowManager.BadTokenException) {
