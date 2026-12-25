@@ -400,8 +400,13 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     // again with exactly that object. Modal sheets do not hide the reader.
     fun retireView() {
         viewEpoch++
-        forwardPending?.cancel()
-        formatPending?.cancel()
+        val oldForward=forwardPending
+        val oldFormat=formatPending
+        forwardPending=null
+        formatPending=null
+        oldForward?.cancel()
+        oldFormat?.cancel()
+        updateFormatAction()
     }
 
     override fun onVisibilityChanged(changedView:View,visibility:Int) {
@@ -411,10 +416,6 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
 
     private fun reset() {
         retireView()
-        formatPending?.cancel()
-        formatPending = null
-        forwardPending?.cancel()
-        forwardPending = null
         showPlain = false
         resetBody()
     }
