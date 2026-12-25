@@ -1,11 +1,13 @@
 package app.smallthingz.bettermail
 
 import smallthingz.ui.email.ReaderHeaderActions
+import smallthingz.ui.email.ReaderSourceJob
 import android.content.Intent
 import android.text.TextUtils
 import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.MenuItem
+import android.view.View
 import android.webkit.WebResourceResponse
 import android.widget.ScrollView
 import java.io.InputStream
@@ -20,6 +22,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import smallthingz.ui.components.NativeTopBarAction
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,6 +35,8 @@ import smallthingz.ui.components.NativeTextStyle
 /** Keep Chromium at viewport size. The native header travels with the same scroll offset. */
 internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private val colors = ui.palette
+    private var viewEpoch = 0L
+    private var sourceJobsReady = false
     private fun dp(value: Int) = ui.dp(value)
     private fun label(size: Float, line: Float, weight: Int = 400) =
         NativeText(ui, colors.pageControls, NativeTextStyle(size, line, weight)).apply {
@@ -92,10 +97,43 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     }
 
     private fun activePage() = current?.takeIf {
-        ui.model.reading && ui.model.page.value === it && !ui.model.busy.value && ui.editor == null
+        ui.model.reading && ui.model.page.value === it && !ui.model.busy.value && ui.editor == null &&
+            !ui.inPage && isShown && ui.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     }
 
     private fun forward(page: JSONObject) {
+        val epoch=viewEpoch
+        if (!page.canForwardOriginal()) { forwardText(page,epoch); return }
+        MailSheet(ui).setTitle("Forward message")
+            .setItems(arrayOf("Forward as text","Forward original as attachment")) { _, choice ->
+                if (activePage()!==page || epoch!=viewEpoch) return@setItems
+                if (choice==0) forwardText(page,epoch) else MailSheet(ui)
+                    .setTitle("Forward original as attachment?")
+                    .setMessage("The attached .eml includes the original headers and all original attachments. Choose recipients in the composer; nothing is sent now.")
+                    .setNegativeButton("Cancel",null)
+                    .setPositiveButton("Continue to composer") { _, _ -> forwardAttachment(page,epoch) }.show()
+            }.setNegativeButton("Cancel",null).show()
+    }
+
+    private fun forwardAttachment(page: JSONObject, epoch:Long) {
+        if (activePage()!==page || epoch!=viewEpoch || !page.canForwardOriginal() || forwardPending?.isActive==true) return
+        val id=page.originalSourceId()
+        forwardPending=ui.lifecycleScope.launch {
+            val job=coroutineContext[Job]
+            try {
+                val source=loadMessageSource(page,"forward-attachment")
+                if (activePage()!==page || epoch!=viewEpoch || page.originalSourceId()!=id || source.optLong("id",-1)!=id) return@launch
+                ui.editor=Composer(ui,source.getJSONObject("editor"))
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(activePage()===page && epoch==viewEpoch)ui.notice("Original cannot be forwarded losslessly. Save the .eml instead.")
+            }finally{
+                if(current===page)forwardJobs.clearIf(job,epoch,viewEpoch)
+            }
+        }
+    }
+
+    private fun forwardText(page: JSONObject, epoch:Long) {
         val row = page.getJSONArray("rows").getJSONObject(page.getInt("selected"))
         ui.lifecycleScope.launch {
             val message = withContext(Dispatchers.Default) {
@@ -105,7 +143,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
                         android.text.Html.FROM_HTML_MODE_COMPACT).toString()
                 }
             }
-            if (activePage() !== page) return@launch
+            if (activePage() !== page || epoch!=viewEpoch) return@launch
             val title = row.label("subject")
             val sender = row.label("address").ifBlank { row.label("sender") }
             ui.editor = Composer(ui, JSONObject().put("subject", "Fwd: $title")
@@ -116,7 +154,14 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private var current: JSONObject? = null
     private var imageAction: MenuItem? = null
     private var formatAction: MenuItem? = null
-    private var formatPending: Job? = null
+    private val formatJobs = ReaderSourceJob<Job>()
+    private val forwardJobs = ReaderSourceJob<Job>()
+    private var formatPending: Job?
+        get() = formatJobs.current
+        set(value) { formatJobs.current=value }
+    private var forwardPending: Job?
+        get() = forwardJobs.current
+        set(value) { forwardJobs.current=value }
     private var showPlain = false
     private var pending: Job? = null
     private var payload: Payload? = null
@@ -188,6 +233,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     }
 
     init {
+        sourceJobsReady = true
         addView(plain)
         addView(header, -1, -2)
     }
@@ -238,6 +284,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
 
     fun toggleFormat() {
         val page = activePage() ?: return
+        val epoch=viewEpoch
         val rich = page.label("rich")
         if (rich.isEmpty() || page.originalSourceId() == null || formatPending?.isActive == true) return
         if (showPlain) {
@@ -249,21 +296,19 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         }
         formatAction?.isEnabled = false
         formatPending = ui.lifecycleScope.launch {
+            val job=coroutineContext[Job]
             try {
                 val result = loadMessageSource(page, "plain")
-                if (activePage() !== page) return@launch
+                if (activePage() !== page || epoch!=viewEpoch) return@launch
                 resetBody()
                 showPlain = true
                 renderBody(result.getString("body"), false, false)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (activePage() === page) ui.notice("Plain text unavailable")
+                if (activePage() === page && epoch==viewEpoch) ui.notice("Plain text unavailable")
             } finally {
-                if (current === page) {
-                    formatPending = null
-                    updateFormatAction()
-                }
+                if (current === page && formatJobs.clearIf(job,epoch,viewEpoch)) updateFormatAction()
             }
         }
     }
@@ -281,7 +326,10 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
                 previous.opt("body") === page.opt("body") && previous.originalSourceId() == page.originalSourceId() &&
                 previous.opt("folder") == page.opt("folder") &&
                 previous.optJSONArray("rows")?.optJSONObject(previous.optInt("selected", -1))?.opt("key") == row.opt("key"))) {
-            if (previous !== page) { formatPending?.cancel(); formatPending = null }
+            if (previous !== page) {
+                formatPending?.cancel(); formatPending = null
+                forwardPending?.cancel(); forwardPending = null
+            }
             updateFormatAction()
             images.isVisible = !showPlain && payload?.missing == true
             images.isEnabled = pending?.isActive != true
@@ -353,9 +401,25 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         web.loadUrl(url)
     }
 
+    // The same selected JSONObject can survive a compact/page/background
+    // transition. Retire source receipts even if the reader is later shown
+    // again with exactly that object. Modal sheets do not hide the reader.
+    fun retireView() {
+        viewEpoch++
+        val oldForward=forwardJobs.retire()
+        val oldFormat=formatJobs.retire()
+        oldForward?.cancel()
+        oldFormat?.cancel()
+        updateFormatAction()
+    }
+
+    override fun onVisibilityChanged(changedView:View,visibility:Int) {
+        super.onVisibilityChanged(changedView,visibility)
+        if(sourceJobsReady && visibility!=View.VISIBLE)retireView()
+    }
+
     private fun reset() {
-        formatPending?.cancel()
-        formatPending = null
+        retireView()
         showPlain = false
         resetBody()
     }

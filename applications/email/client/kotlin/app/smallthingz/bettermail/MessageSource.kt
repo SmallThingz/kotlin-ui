@@ -22,6 +22,11 @@ internal fun JSONObject.originalSourceId(): Long? {
 }
 
 /** Use the admitted original and the same engine thread as the selected mailbox. */
+internal fun JSONObject.canForwardOriginal(): Boolean {
+    val source=optJSONObject("original") ?: return false
+    return originalSourceId()!=null && source.optLong("size",-1) in 1L..(12L*1024*1024)
+}
+
 internal suspend fun loadMessageSource(page: JSONObject, format: String): JSONObject =
     withContext(MailEngine.worker) {
         val id = requireNotNull(page.originalSourceId())
@@ -29,10 +34,36 @@ internal suspend fun loadMessageSource(page: JSONObject, format: String): JSONOb
         val request = JSONObject().put("action", "message-source").put("id", id).put("path", format)
         val result = JSONObject(MailEngine.page(request.toString(), payloads))
         check(result.optLong("id", -1) == id)
-        if (format == "plain") {
-            payloads[0]?.let { result.put("body", it.decodeToString()) }
-            check(result.has("body"))
-        } else check(result.has("headers"))
+        when (format) {
+            "plain" -> {
+                payloads[0]?.let { result.put("body", it.decodeToString()) }
+                check(result.has("body"))
+            }
+            "headers" -> check(result.has("headers"))
+            "forward-attachment" -> {
+                payloads[2]?.let { result.put("data", it.decodeToString()) }
+                val editor=result.getJSONObject("editor")
+                val part=editor.getJSONObject("forwarded")
+                val size=part.getLong("size")
+                val data=result.getString("data")
+                check(part.getString("name")=="message.eml" && part.getString("type")=="message/rfc822" &&
+                    part.getString("kind")=="rfc822" && size in 1L..(12L*1024*1024) &&
+                    data.length.toLong()==((size+2)/3)*4 && !editor.has("attachments") &&
+                    editor.has("subject") && editor.has("body"))
+                // The worker supplied an exact admitted original and a
+                // validated MIME kind. Retain only one owned attachment
+                // payload in the composer, not a second giant body copy.
+                val attachment=JSONObject().put("name","message.eml").put("type","message/rfc822")
+                    .put("kind","rfc822").put("size",size).put("data",data)
+                val fields=JSONObject().put("subject",editor.getString("subject"))
+                    .put("body",editor.getString("body")).put("attachments",org.json.JSONArray().put(attachment))
+                // Do not adopt any unexpected recipients, sender or
+                // transport fields in the source projection response.
+                result.put("editor",fields)
+                result.remove("data")
+            }
+            else -> error("Unknown message source format")
+        }
         result
     }
 

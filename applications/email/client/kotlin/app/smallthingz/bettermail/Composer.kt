@@ -265,7 +265,8 @@ internal class Composer(private val ui: MainActivity, private val draft: JSONObj
         fileRows.removeAllViews()
         attachments.objects().forEachIndexed { index, file ->
             fileRows.addView(NativeSettingsRow(ui, ui.palette.settingsControls).apply {
-                bind(file.getString("name"), value = "Remove") {
+                bind(file.getString("name"), value = if(file.optString("kind")=="rfc822")
+                    "Original message · Remove" else "Remove") {
                     if (!model.busy.value) { attachments.remove(index); showFiles() }
                 }
             })

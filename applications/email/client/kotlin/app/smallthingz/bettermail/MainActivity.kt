@@ -661,6 +661,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        web?.retireView()
         if (app.smallthingz.bettermail.mcp.McpTools.foreground.get() === this)
             app.smallthingz.bettermail.mcp.McpTools.foreground.clear()
         super.onPause()
