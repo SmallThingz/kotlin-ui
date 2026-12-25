@@ -556,6 +556,7 @@ class NativeAnchoredDropdown private constructor(
                         source.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_YES)) collapse(index)
             }.apply {
                 if (!showSelectionMark) hideChoiceMark()
+                setLeadingIcon((anchor as? NativeDropdown<*>)?.leadingResource ?: 0)
                 optionAccessibilityLabel = label
                 isSelected = index == selectedPosition
                 bindOptionContent(presentation?.optionContent?.invoke(option, null))

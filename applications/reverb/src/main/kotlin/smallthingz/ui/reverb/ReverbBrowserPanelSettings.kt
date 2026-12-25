@@ -10,6 +10,7 @@ import android.widget.ScrollView
 import androidx.core.view.ViewCompat
 import smallthingz.ui.common.ToggleState
 import smallthingz.ui.components.NativeGroupLayout
+import smallthingz.ui.components.NativeToolbarActionTone
 import smallthingz.ui.components.NativeChoice
 import smallthingz.ui.components.NativeLabeledSegmentedLayout
 import smallthingz.ui.components.NativeSettingsRow
@@ -216,6 +217,7 @@ open class ReverbBrowserPanelSettings(context: Context, private var theme: Rever
         theme.bindParagraph(heading, theme.appearance.toolbars.centeredTitleRole)
         val environment = ReverbEnvironment(theme).forSettings()
         sectionHeadings.forEach { bindSectionTitle(it, environment) }
+        selectorSurface?.let { theme.appearance.groupSurfaces.settingsChoices.bind(it, theme.palette) }
         groupSurfaces.forEach { theme.appearance.groupSurfaces.settingsGroup.bind(it, theme.palette) }
         owned.forEach { it.bindTheme(theme) }
         ReverbTextSurface.invalidate(this)
@@ -228,6 +230,33 @@ open class ReverbBrowserPanelSettings(context: Context, private var theme: Rever
             LayoutParams(-1, 0, 1f))
         bindPendingActions(false)
     }
+    private var selectorSurface: NativeGroupLayout? = null
+    private var selectorField: View? = null
+
+    fun setSelector(field: View) {
+        check(!panelClosed)
+        if (selectorField === field) return // Retained selector, including its focus and input state.
+        require(field.parent == null) { "Browser selector must be unparented" }
+        val recipe = theme.appearance.groupSurfaces.settingsChoices
+        val surface = recipe.create(context, ReverbTextSurface::invalidate)
+        recipe.bind(surface, theme.palette)
+        surface.addRow(field, NativeGroupLayout.LayoutParams(-1, -2))
+        val previousSurface = selectorSurface
+        val previousField = selectorField
+        addView(surface, 1, LayoutParams(-1, -2).apply { setMargins(dp(16), dp(12), dp(16), 0) })
+        selectorSurface = surface
+        selectorField = field
+        previousSurface?.let {
+            removeView(it)
+            previousField?.let(it::removeRow)
+        }
+    }
+
+    fun attachPage(page: View) {
+        (groups.parent as ScrollView).visibility = GONE
+        addView(page, LayoutParams(-1, 0, 1f))
+    }
+
     fun focusBackAction() { if (!back.accessibilityAction.requestFocus()) requestFocus() }
     fun bindPendingActions(dirty: Boolean) {
         if (panelClosed) return
@@ -279,4 +308,128 @@ open class ReverbBrowserPanelSettings(context: Context, private var theme: Rever
     }
     private fun dp(value: Int) = (value * theme.density.density).roundToInt()
     private fun dp(value: Float) = (value * theme.density.density).roundToInt()
+}
+
+/** App list and viewer share a title bar, without settings draft controls. */
+open class ReverbBrowserAppsPane(context: Context, private val appTheme: ReverbTheme,
+    title: String, backLabel: String, back: () -> Unit,
+) : ReverbBrowserPanelLayout(context) {
+    val heading = appTheme.paragraph(context, title, appTheme.appearance.toolbars.centeredTitleRole).apply {
+        ViewCompat.setAccessibilityHeading(this, true)
+    }
+    private val actions = FrameLayout(context)
+    private var incidentsAction: ReverbToolbarActionView? = null
+    private var openIncidents: (() -> Unit)? = null
+    private val content = LinearLayout(context).apply {
+        orientation = VERTICAL
+        setPaddingRelative(dp(16), dp(12), dp(16), dp(16))
+    }
+    private val page = FrameLayout(context)
+    init {
+        ViewCompat.setAccessibilityPaneTitle(this, title)
+        background = appTheme.appearance.backdrops.pageBackground(appTheme.palette)
+        val navigation = browserPanelToolbarAction(context, appTheme, backLabel, ReverbIcon.Back, back)
+        addView(browserPanelToolbar(context, appTheme, navigation, heading, actions), LayoutParams(-1, -2))
+        addView(page, LayoutParams(-1, 0, 1f))
+    }
+    fun showViewer(headerId: Int, pageId: Int): FrameLayout {
+        getChildAt(0).id = headerId
+        page.id = pageId
+        return page
+    }
+    fun showList() {
+        // A retained list can be requested again by its route owner.
+        val existing = content.parent as? ScrollView
+        if (existing?.parent === page) return
+        if (existing != null) existing.removeView(content)
+        page.addView(ScrollView(context).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            addView(content, FrameLayout.LayoutParams(-1, -2))
+        }, FrameLayout.LayoutParams(-1, -1))
+    }
+    fun showIncidents(label: String, alert: Boolean, open: () -> Unit) {
+        check(!panelClosed)
+        val density = appTheme.density.density
+        val palette = appTheme.palette
+        val action = incidentsAction ?: ReverbToolbarActionView(context, density, palette, { null }, label,
+            rolePresent = true).apply {
+            accessibilityAction.filterTouchesWhenObscured = true
+            setGlyph(ReverbIconDrawable(ReverbIcon.Incidents, density, palette.muted), palette.muted)
+            actions.addView(this)
+            incidentsAction = this
+        }
+        action.cancelInput()
+        openIncidents = open
+        action.setDescription(label)
+        action.accessibilityAction.tooltipText = label
+        val tone = if (alert) NativeToolbarActionTone.ALERT else NativeToolbarActionTone.MUTED
+        action.bindToolbarAction(density, palette, true, tone) {
+            if (action.browserPanelAdmitsInput()) openIncidents?.invoke()
+        }
+    }
+    override fun close() {
+        if (panelClosed) return
+        super.close()
+        incidentsAction?.cancelInput()
+        openIncidents = null
+    }
+    fun bindProgressSwitch(row: ReverbBrowserPanelSettingRow, toggle: View) {
+        row.setAccessory(toggle, FrameLayout.LayoutParams(dp(64), dp(48)))
+    }
+    fun addAppGroup(label: String?, rows: List<ReverbBrowserPanelSettingRow>) {
+        if (rows.isEmpty()) return
+        val widgets = ReverbApplicationWidgets(context, appTheme)
+        if (label != null) content.addView(widgets.sectionLabel(label))
+        val group = widgets.settingsGroup()
+        rows.forEachIndexed { index, row ->
+            group.addRow(row.view, NativeGroupLayout.LayoutParams(-1, -2).apply { dividerTop = index > 0 })
+        }
+        content.addView(group, LayoutParams(-1, -2))
+    }
+    private fun dp(value: Int) = (value * appTheme.density.density).roundToInt()
+}
+
+class ReverbRepositoryFields(context: Context, theme: ReverbTheme) : LinearLayout(context) {
+    private val actions = LinearLayout(context).apply { gravity = android.view.Gravity.END }
+    private val size = (48 * theme.density.density).roundToInt()
+    init { orientation = VERTICAL }
+    fun bindFields(fields: View, authentication: View, automatic: View) {
+        require(fields !== authentication && fields !== automatic && authentication !== automatic)
+        require(listOf(fields, authentication, automatic).all { it.parent == null || it.parent === this })
+        actions.removeAllViews()
+        // Rebinding the same retained controls must not detach a focused editor.
+        if (childCount == 4 && getChildAt(0) === fields && getChildAt(1) === authentication &&
+            getChildAt(2) === automatic && getChildAt(3) === actions) return
+        removeAllViews()
+        addView(fields)
+        addView(authentication)
+        addView(automatic)
+        addView(actions)
+    }
+    fun addOperation(view: View) = actions.addView(view, LayoutParams(size, size))
+}
+
+object ReverbEmbeddedPage {
+    fun notice(dark: Boolean, message: String): String {
+        val scheme = if (dark) "dark" else "light"
+        return """<meta name="viewport" content="width=device-width"><meta name="color-scheme" content="$scheme">
+            <p style="font:1rem system-ui;padding:1rem">${android.text.TextUtils.htmlEncode(message)}</p>"""
+    }
+
+    fun prepare(page: View, theme: ReverbTheme) {
+        page.background = theme.appearance.backdrops.pageBackground(theme.palette)
+        page.isVerticalScrollBarEnabled = false
+        page.isHorizontalScrollBarEnabled = false
+    }
+    fun attach(host: FrameLayout, page: View, title: String) {
+        page.accessibilityPaneTitle = title
+        host.addView(page, FrameLayout.LayoutParams(-1, -1))
+    }
+    fun scrollable(content: View) = ScrollView(content.context).apply {
+        isVerticalScrollBarEnabled = false
+        addView(content)
+    }
+    fun applyInsets(layout: View, safe: androidx.core.graphics.Insets) =
+        layout.setPadding(safe.left, safe.top, safe.right, safe.bottom)
 }

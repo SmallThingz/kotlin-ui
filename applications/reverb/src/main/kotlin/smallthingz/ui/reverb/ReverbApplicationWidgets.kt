@@ -121,6 +121,16 @@ class ReverbApplicationWidgets(private val context: Context, theme: ReverbTheme)
             filterTouchesWhenObscured = true
         }
 
+    /** Render the shared bell geometry directly, without an intermediate VectorDrawable cache. */
+    fun dialogIcon(pathData: String): Drawable {
+        val path = requireNotNull(androidx.core.graphics.PathParser.createPathFromPathData(pathData))
+        val mask = NativePathIconMask(path)
+        return object : CachedPathIconDrawable({ mask }, textDensity.density, colors.ink) {
+            // Cache at the dialog ImageView's measured size instead of upscaling a 24dp cache.
+            override fun getIntrinsicWidth(): Int = -1
+            override fun getIntrinsicHeight(): Int = -1
+        }
+    }
     fun toolbarIcon(glyph: Drawable, label: String, action: () -> Unit): NativeTopBarAction = NativeThemedToolbarAction(
         context, textDensity.density, colors, inputRoot = { null }, label = label, selectionWrapper = true,
         rolePresent = true, style = appearance.toolbars,

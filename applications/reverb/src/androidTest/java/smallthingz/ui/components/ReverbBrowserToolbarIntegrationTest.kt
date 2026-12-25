@@ -228,6 +228,28 @@ class ReverbBrowserToolbarIntegrationTest {
         } finally { connection.closeConnection() }
     }
 
+    @Test fun addressDirectionAndCommittedOriginBelongToRetainedEditor() = withWindow { chrome, sink, _ ->
+        val editor = chrome.addressEditor
+        val committed = "https://example.test/long/address"
+        editor.setText(committed)
+        assertTrue(sink.requestFocus())
+        chrome.bindAddressDirection(false)
+        assertEquals(View.TEXT_DIRECTION_LTR, editor.textDirection)
+        chrome.bindAddressDirection(true)
+        assertEquals(View.TEXT_DIRECTION_FIRST_STRONG, editor.textDirection)
+        editor.scrollTo(20, 0)
+        chrome.alignAddressOrigin("different")
+        assertEquals(20, editor.scrollX)
+        chrome.alignAddressOrigin(committed)
+        assertEquals(0, editor.scrollX)
+        assertTrue(editor.requestFocus())
+        chrome.bindAddressDirection(false)
+        assertEquals(View.TEXT_DIRECTION_FIRST_STRONG, editor.textDirection)
+        editor.setText("")
+        chrome.bindAddressDirection(false)
+        assertEquals(View.TEXT_DIRECTION_LOCALE, editor.textDirection)
+    }
+
     @Test fun attachedThemeRebindPreservesEditorCompositionAndRendererWithNewPalette() {
         val activity = instrumentation.startActivitySync(Intent(instrumentation.context,
             NativeMenuAccessibilityTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -337,6 +359,36 @@ class ReverbBrowserToolbarIntegrationTest {
                     assertEquals(next.palette.pageControls.content, editor.currentTextColor)
                     assertEquals(next.palette.pageControls.muted, editor.currentHintTextColor)
                     assertEquals(next.palette.pageControls.selection, editor.highlightColor)
+                }
+            }
+            // Reposition and reverse toolbar motion without detaching the
+            // address editor or caller-owned renderer (including IME spans).
+            for (bottom in listOf(true, false)) {
+                main {
+                    chrome.positionToolbar(bottom)
+                    assertEquals(bottom, chrome.toolbarAtBottom)
+                    assertSame(chrome.chromeToolbar, chrome.getChildAt(if (bottom) 2 else 0))
+                    assertSame(chrome.pageHost, chrome.getChildAt(if (bottom) 0 else 2))
+                    assertRetained()
+                }
+                awaitMain("Toolbar position must lay out") { !chrome.isLayoutRequested }
+                main {
+                    assertRetained()
+                    chrome.animateToolbarHidden(true)
+                }
+                awaitMain("Toolbar must collapse on its selected edge") {
+                    val lp = chrome.chromeToolbar.layoutParams as android.widget.LinearLayout.LayoutParams
+                    chrome.toolbarHidden && (if (bottom) lp.bottomMargin else lp.topMargin) == -chrome.chromeToolbar.height
+                }
+                main {
+                    chrome.animateToolbarHidden(false)
+                    chrome.animateToolbarHidden(true)
+                    chrome.showToolbar()
+                    val lp = chrome.chromeToolbar.layoutParams as android.widget.LinearLayout.LayoutParams
+                    assertEquals(0, lp.topMargin)
+                    assertEquals(0, lp.bottomMargin)
+                    assertFalse(chrome.toolbarHidden)
+                    assertRetained()
                 }
             }
             main {

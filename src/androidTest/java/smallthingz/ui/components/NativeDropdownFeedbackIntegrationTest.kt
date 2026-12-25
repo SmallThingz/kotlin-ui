@@ -93,6 +93,65 @@ class NativeDropdownFeedbackIntegrationTest {
         }
     }
 
+    @Test fun resourceLeadingIconMirrorsNewRowsAndRetiresOldSession() = scenario { f ->
+        lateinit var anchorIcon: View
+        main {
+            val anchor = f.control.view as NativeDropdown<*>
+            val originalChildren = anchor.childCount
+            f.control.setLeadingIcon(android.R.drawable.ic_menu_search)
+            assertFalse(f.group.isExpanded)
+            assertEquals(originalChildren + 1, anchor.childCount)
+            anchorIcon = anchor.getChildAt(anchor.childCount - 1)
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, anchorIcon.importantForAccessibility)
+            assertFalse(anchorIcon.isFocusable)
+            assertEquals(android.R.drawable.ic_menu_search, anchor.leadingResource)
+            val narrow = (120 * f.activity.resources.displayMetrics.density).roundToInt()
+            anchor.measure(View.MeasureSpec.makeMeasureSpec(narrow, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(anchor.height, View.MeasureSpec.EXACTLY))
+            assertEquals("Decoration must yield to the value on narrow rows", 0, anchorIcon.measuredWidth)
+            anchor.requestLayout()
+        }
+        frames(f.host, 2)
+        main {
+            assertTrue(anchorIcon.measuredWidth > 0)
+            f.group.open(f.control, f.content)
+            assertTrue(f.group.isExpanded)
+            f.opened()
+        }
+        frames(f.host, 2)
+        main {
+            val rows = children(f.wheel).filterIsInstance<NativeDropdown<*>>()
+            assertTrue(rows.isNotEmpty())
+            for (row in rows) {
+                assertEquals(android.R.drawable.ic_menu_search, row.leadingResource)
+                val icon = row.getChildAt(row.childCount - 1)
+                assertTrue(icon is NativeDecorativeIconView)
+                assertNotSame(anchorIcon, icon)
+                assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, icon.importantForAccessibility)
+            }
+            f.control.setLeadingIcon(0)
+            assertFalse(f.group.isExpanded)
+            assertNull(anchorIcon.parent)
+            assertEquals(0, (f.control.view as NativeDropdown<*>).leadingResource)
+            assertTrue(f.deliveries.isEmpty())
+            // The resource fallback yields the single existing modern slot
+            // to explicit per-option decoration and restores it on removal.
+            val anchor = f.control.view as NativeDropdown<*>
+            f.control.setLeadingIcon(android.R.drawable.ic_menu_search)
+            val fallback = anchor.getChildAt(anchor.childCount - 1)
+            val explicit = View(f.activity)
+            val trailing = View(f.activity)
+            anchor.bindOptionContent(NativeDropdownOptionContent(leading = explicit, trailing = trailing))
+            assertNull(fallback.parent)
+            assertSame(anchor, explicit.parent)
+            assertSame(anchor, trailing.parent)
+            anchor.bindOptionContent(NativeDropdownOptionContent(trailing = trailing))
+            assertNull(explicit.parent)
+            assertSame(anchor, fallback.parent)
+            assertSame(anchor, trailing.parent)
+        }
+    }
+
     @Test fun linearEndsKeepOriginalLabelsAndBoundedMountedRowsInLightAndDark() {
         for (dark in listOf(false, true)) for (initial in listOf(0, 39)) {
             scenario(dark, initial, count = 40) { f -> main {

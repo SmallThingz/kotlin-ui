@@ -2,6 +2,7 @@ package smallthingz.ui.reverb
 
 import android.content.Context
 import android.view.Gravity
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import smallthingz.ui.components.NativeButtonTouchTarget
@@ -26,13 +27,34 @@ class ReverbBrowserChromeControlsScroll(context: Context, private var theme: Rev
         if (disclosure) background = disclosureBackground()
         ReverbTextSurface.invalidate(this)
     }
-    fun showBrowserDisclosure(show: Boolean) {
-        if (disclosure == show) return
+    private var anchorBottom = false
+    private var previousEnd = 0
+
+    // Keep the original JVM overload for existing Kotlin consumers.
+    fun showBrowserDisclosure(show: Boolean) = showBrowserDisclosure(show, false)
+
+    fun showBrowserDisclosure(show: Boolean, atBottom: Boolean) {
+        val bottom = show && atBottom
+        if (disclosure == show && anchorBottom == bottom) return
+        anchorBottom = bottom
         disclosure = show
-        layoutParams = FrameLayout.LayoutParams(-1, if (show) -2 else -1)
+        layoutParams = FrameLayout.LayoutParams(-1, if (show) -2 else -1, if (bottom) Gravity.BOTTOM else Gravity.TOP)
         background = if (show) disclosureBackground() else null
         isClickable = show
     }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        // Keep the nearest match visible as the keyboard resizes the viewport.
+        val followEnd = disclosure && anchorBottom && scrollY >= previousEnd
+        super.onLayout(changed, l, t, r, b)
+        previousEnd = if (childCount == 0) 0 else {
+            val child = getChildAt(0)
+            val margins = child.layoutParams as? ViewGroup.MarginLayoutParams
+            (child.height + (margins?.topMargin ?: 0) + (margins?.bottomMargin ?: 0) -
+                (height - paddingTop - paddingBottom)).coerceAtLeast(0)
+        }
+        if (followEnd) scrollTo(0, previousEnd)
+    }
+
     override fun onMeasure(w: Int, h: Int) {
         val height = if (disclosure && MeasureSpec.getMode(h) == MeasureSpec.AT_MOST)
             MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(h) * 2 / 3, MeasureSpec.AT_MOST) else h
@@ -85,4 +107,71 @@ class ReverbBrowserChromeUndoNotice(context: Context, theme: ReverbTheme, messag
         (parent as? FrameLayout)?.removeView(this)
     }
     private fun dp(value: Int) = (value * density).roundToInt()
+}
+
+data class ReverbAddressMatch(val title: String, val detail: String?, val history: Boolean, val editLabel: String?)
+
+/** The ranked index stays stable across toolbar placement and accessibility actions. */
+fun addressMatchIndices(count: Int, atBottom: Boolean): IntProgression =
+    if (atBottom) count - 1 downTo 0 else 0 until count
+
+class ReverbAddressSuggestions(
+    chrome: ReverbBrowserChrome, theme: ReverbTheme, matches: List<ReverbAddressMatch>,
+    searchIcon: Int, historyIcon: Int, animateEntrance: Boolean,
+    select: (Int) -> Unit, edit: (Int) -> Unit,
+) : AutoCloseable {
+    private val context = chrome.context
+    private val panel = ReverbBrowserChromeControlsScroll(context, theme)
+    private val rows = ReverbBrowserPanelLayout(context)
+    private val owned = mutableListOf<ReverbBrowserPanelSettingRow>()
+    private var closed = false
+
+    init {
+        val environment = ReverbEnvironment(theme.density, theme.fontResolver, theme.palette)
+        panel.showBrowserDisclosure(true, chrome.toolbarAtBottom)
+        panel.isVerticalScrollBarEnabled = false
+        panel.addView(rows)
+        for (index in addressMatchIndices(matches.size, chrome.toolbarAtBottom)) {
+            val match = matches[index]
+            val icon = context.getDrawable(if (match.history) historyIcon else searchIcon)
+            val row = ReverbBrowserPanelSettingRow(context, theme,
+                ReverbBrowserPanelSetting(match.title, match.detail, icon = icon, actionId = index.toString())) {
+                if (!closed) select(index)
+            }
+            for (label in listOf(row.titleView, row.detailView)) {
+                label.maxLines = 1
+                label.ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            if (match.history) row.detailView.textDirection = android.view.View.TEXT_DIRECTION_LTR
+            match.editLabel?.let { label ->
+                val button = ReverbStandardIconButtonView(context, environment, { panel })
+                button.bind(environment, ReverbIcon.Edit, label, true, theme.palette.ink, theme.palette.ink) {
+                    if (!closed && panel.browserPanelAdmitsInput() && !closed) edit(index)
+                }
+                row.setAccessory(button)
+            }
+            owned.add(row)
+            rows.addView(row)
+        }
+        chrome.pageHost.addView(panel)
+        if (animateEntrance) {
+            panel.alpha = 0f
+            panel.animate().alpha(1f).setDuration(100).start()
+        }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        panel.animate().cancel()
+        panel.cancelBrowserPanelInput()
+        (panel.parent as? FrameLayout)?.removeView(panel)
+        owned.forEach { row ->
+            row.close()
+            row.setAccessory(null)
+        }
+        owned.clear()
+        rows.close()
+        rows.removeAllViews()
+    }
 }

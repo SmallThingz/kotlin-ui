@@ -80,6 +80,35 @@ class NativeDropdown<T>(
     private var leadingSpace = 0
     private var trailingSpace = 0
     private var optionContent: NativeDropdownOptionContent? = null
+    // A resource icon is a fallback for the modern single leading slot;
+    // explicit per-option content remains authoritative, including refreshes.
+    private var resourceLeading: NativeDecorativeIconView? = null
+    internal var leadingResource = 0
+        private set
+    private fun effectiveLeading(): View? = optionContent?.leading ?: resourceLeading
+    private fun resourceLeadingVisible(width: Int) = optionContent?.leading != null || width >= dp(144)
+
+    internal fun setLeadingIcon(resource: Int) {
+        if (closed || resource == leadingResource) return
+        val next = if (resource == 0) null else NativeDecorativeIconView(context,
+            requireNotNull(context.getDrawable(resource)).mutate(), 0)
+        val previous = effectiveLeading()
+        leadingResource = resource
+        resourceLeading = next
+        replaceDecoration(previous, effectiveLeading())
+        publishColors()
+        requestLayout()
+    }
+
+    private fun replaceDecoration(old: View?, next: View?) {
+        if (old === next) return
+        if (old != null) removeView(old)
+        if (next != null) {
+            next.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            next.isFocusable = false
+            addView(next)
+        }
+    }
     internal var optionAccessibilityLabel: CharSequence? = null
     override val hasRowAction get() = content != null
     override fun activateRow() { content?.let { open(this, it) } }
@@ -127,18 +156,10 @@ class NativeDropdown<T>(
     internal fun bindOptionContent(value: NativeDropdownOptionContent?) {
         val previous = optionContent
         if (previous == value) return
+        val previousLeading = effectiveLeading()
         optionContent = value
-        fun replace(old: View?, next: View?) {
-            if (old === next) return
-            if (old != null) removeView(old)
-            if (next != null) {
-                next.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                next.isFocusable = false
-                addView(next)
-            }
-        }
-        replace(previous?.leading, value?.leading)
-        replace(previous?.trailing, value?.trailing)
+        replaceDecoration(previousLeading, effectiveLeading())
+        replaceDecoration(previous?.trailing, value?.trailing)
         selected.setTextLayout(maxLines = 2, overflow = TextOverflow.Ellipsis)
         ViewCompat.setStateDescription(this, value?.stateDescription)
         requestLayout()
@@ -199,6 +220,7 @@ class NativeDropdown<T>(
         val colors = colorMotion ?: return
         fill.color = colors.color(0)
         val muted = foregroundColor(colors, fill.color, colors.color(1))
+        resourceLeading?.setColorImmediately(muted)
         title.setTextColor(muted)
         selected.setTextColor(foregroundColor(colors, fill.color, colors.color(2)))
         arrow.setTint(if (choiceLabel) colors.color(2) else muted)
@@ -225,11 +247,12 @@ class NativeDropdown<T>(
         iconGap = if (markSize == 0) 0 else minOf(dp(10), (innerWidth - arrow.view.measuredWidth).coerceAtLeast(0))
         fun heightLimit(limit: Int) = if (unboundedHeight) unspecified() else atMost(limit)
         val available = (innerWidth - arrow.view.measuredWidth - iconGap).coerceAtLeast(0)
-        val leading = optionContent?.leading
+        val leading = effectiveLeading()
         val trailing = optionContent?.trailing
-        val leadingWidth = if (leading != null) minOf(dp(24), available) else 0
-        leading?.measure(exact(leadingWidth), exact(minOf(dp(24), innerMaximumHeight)))
-        leadingSpace = if (leading != null) minOf(available, leadingWidth + dp(10)) else 0
+        val leadingShown = leading != null && resourceLeadingVisible(width)
+        val leadingWidth = if (leadingShown) minOf(dp(24), available) else 0
+        leading?.measure(exact(leadingWidth), exact(if (leadingShown) minOf(dp(24), innerMaximumHeight) else 0))
+        leadingSpace = if (leadingShown) minOf(available, leadingWidth + dp(10)) else 0
         val center = available - leadingSpace
         trailing?.measure(atMost((center - dp(40)).coerceAtLeast(0)), heightLimit(innerMaximumHeight))
         trailingSpace = if (trailing != null) minOf(center, trailing.measuredWidth + dp(6)) else 0
@@ -254,7 +277,7 @@ class NativeDropdown<T>(
         val textY = dp(10) + ((rowHeight - textHeight) / 2f).roundToInt()
         if (!choiceLabel) placeStart(title, dp(14) + leadingSpace, textY)
         placeStart(selected, dp(14) + leadingSpace, textY + textHeight - selected.measuredHeight)
-        optionContent?.leading?.let { placeStart(it, dp(14), (height - it.measuredHeight) / 2) }
+        effectiveLeading()?.let { placeStart(it, dp(14), (height - it.measuredHeight) / 2) }
         optionContent?.trailing?.let {
             placeStart(it, width - dp(14) - arrow.view.measuredWidth - iconGap - it.measuredWidth,
                 (height - it.measuredHeight) / 2)
@@ -269,7 +292,9 @@ class NativeDropdown<T>(
         child.layout(x, top, x + child.measuredWidth, top + child.measuredHeight)
     }
     private fun availableTextWidth(width: Int): Int =
-        (width - dp(14) * 2 - (if (arrow.view.visibility == GONE) 0 else dp(10) + dp(24))).coerceAtLeast(0)
+        (width - dp(14) * 2 - (if (arrow.view.visibility == GONE) 0 else dp(10) + dp(24)) -
+            (if (optionContent?.leading == null && resourceLeading != null && resourceLeadingVisible(width)) dp(34) else 0))
+            .coerceAtLeast(0)
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
