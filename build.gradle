@@ -53,6 +53,8 @@ android {
 dependencies {
     implementation 'androidx.annotation:annotation:1.9.1'
     implementation 'androidx.core:core:1.18.0'
+    api 'androidx.appcompat:appcompat:1.7.1'
+    constraints { implementation 'androidx.drawerlayout:drawerlayout:1.1.1' }
     api 'androidx.activity:activity-ktx:1.13.0'
     api 'androidx.recyclerview:recyclerview:1.4.0'
     implementation 'androidx.lifecycle:lifecycle-runtime:2.10.0'
