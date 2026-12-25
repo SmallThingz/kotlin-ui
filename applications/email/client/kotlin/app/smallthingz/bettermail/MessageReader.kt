@@ -20,6 +20,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import smallthingz.ui.components.NativeTopBarAction
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,10 +93,41 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     }
 
     private fun activePage() = current?.takeIf {
-        ui.model.reading && ui.model.page.value === it && !ui.model.busy.value && ui.editor == null
+        ui.model.reading && ui.model.page.value === it && !ui.model.busy.value && ui.editor == null &&
+            !ui.inPage && isShown && ui.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     }
 
     private fun forward(page: JSONObject) {
+        if (!page.canForwardOriginal()) { forwardText(page); return }
+        MailSheet(ui).setTitle("Forward message")
+            .setItems(arrayOf("Forward as text","Forward original as attachment")) { _, choice ->
+                if (activePage()!==page) return@setItems
+                if (choice==0) forwardText(page) else MailSheet(ui)
+                    .setTitle("Forward original as attachment?")
+                    .setMessage("The attached .eml includes the original headers and all original attachments. Choose recipients in the composer; nothing is sent now.")
+                    .setNegativeButton("Cancel",null)
+                    .setPositiveButton("Continue to composer") { _, _ -> forwardAttachment(page) }.show()
+            }.setNegativeButton("Cancel",null).show()
+    }
+
+    private fun forwardAttachment(page: JSONObject) {
+        if (activePage()!==page || !page.canForwardOriginal() || forwardPending?.isActive==true) return
+        val id=page.originalSourceId()
+        forwardPending=ui.lifecycleScope.launch {
+            try {
+                val source=loadMessageSource(page,"forward-attachment")
+                if (activePage()!==page || page.originalSourceId()!=id || source.optLong("id",-1)!=id) return@launch
+                ui.editor=Composer(ui,source.getJSONObject("editor"))
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){
+                if(activePage()===page)ui.notice("Original cannot be forwarded losslessly. Save the .eml instead.")
+            }finally{
+                if(current===page)forwardPending=null
+            }
+        }
+    }
+
+    private fun forwardText(page: JSONObject) {
         val row = page.getJSONArray("rows").getJSONObject(page.getInt("selected"))
         ui.lifecycleScope.launch {
             val message = withContext(Dispatchers.Default) {
@@ -117,6 +149,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private var imageAction: MenuItem? = null
     private var formatAction: MenuItem? = null
     private var formatPending: Job? = null
+    private var forwardPending: Job? = null
     private var showPlain = false
     private var pending: Job? = null
     private var payload: Payload? = null
@@ -281,7 +314,10 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
                 previous.opt("body") === page.opt("body") && previous.originalSourceId() == page.originalSourceId() &&
                 previous.opt("folder") == page.opt("folder") &&
                 previous.optJSONArray("rows")?.optJSONObject(previous.optInt("selected", -1))?.opt("key") == row.opt("key"))) {
-            if (previous !== page) { formatPending?.cancel(); formatPending = null }
+            if (previous !== page) {
+                formatPending?.cancel(); formatPending = null
+                forwardPending?.cancel(); forwardPending = null
+            }
             updateFormatAction()
             images.isVisible = !showPlain && payload?.missing == true
             images.isEnabled = pending?.isActive != true
@@ -356,6 +392,8 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private fun reset() {
         formatPending?.cancel()
         formatPending = null
+        forwardPending?.cancel()
+        forwardPending = null
         showPlain = false
         resetBody()
     }
