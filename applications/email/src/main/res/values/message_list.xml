@@ -1,0 +1,55 @@
+<resources>
+    <item type="id" name="message_list_account_indicator"/>
+    <item type="id" name="message_list_attachment"/>
+    <item type="id" name="message_list_avatar"/>
+    <item type="id" name="message_list_avatar_graphic"/>
+    <item type="id" name="message_list_avatar_image"/>
+    <item type="id" name="message_list_date"/>
+    <item type="id" name="message_list_first_line"/>
+    <item type="id" name="message_list_second_line"/>
+    <item type="id" name="message_list_selected"/>
+    <item type="id" name="message_list_star"/>
+    <item type="id" name="message_list_star_image"/>
+    <item type="id" name="message_list_status"/>
+    <item type="id" name="message_list_thread_count"/>
+    <string name="swipe_action_select">Select</string>
+    <string name="swipe_action_deselect">Deselect</string>
+    <string name="swipe_action_add_star">Add star</string>
+    <string name="swipe_action_remove_star">Remove star</string>
+
+    <integer-array name="contact_picture_fallback_background_colors_light">
+        <item>0xFFE57373</item>
+        <item>0xFF9575CD</item>
+        <item>0xFF4FC3F7</item>
+        <item>0xFF81C784</item>
+        <item>0xFFFF8A65</item>
+        <item>0xFF90A4AE</item>
+        <item>0xFFF06292</item>
+        <item>0xFF7986CB</item>
+        <item>0xFF4DD0E1</item>
+        <item>0xFFFFCA28</item>
+        <item>0xFFA1887F</item>
+        <item>0xFFBA68C8</item>
+        <item>0xFF64B5F6</item>
+        <item>0xFF4DB6AC</item>
+        <item>0xFFFFA726</item>
+    </integer-array>
+
+    <integer-array name="contact_picture_fallback_background_colors_dark">
+        <item>0xFFE53935</item>
+        <item>0xFF5E35B1</item>
+        <item>0xFF039BE5</item>
+        <item>0xFF43A047</item>
+        <item>0xFFF4511E</item>
+        <item>0xFF546E7A</item>
+        <item>0xFFD81B60</item>
+        <item>0xFF3949AB</item>
+        <item>0xFF00ACC1</item>
+        <item>0xFFFFB300</item>
+        <item>0xFF6D4C41</item>
+        <item>0xFF8E24AA</item>
+        <item>0xFF1E88E5</item>
+        <item>0xFF00897B</item>
+        <item>0xFFFB8C00</item>
+    </integer-array>
+</resources>

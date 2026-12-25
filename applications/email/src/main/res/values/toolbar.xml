@@ -1,0 +1,9 @@
+<resources>
+    <item type="id" name="home_settings"/>
+    <item type="id" name="select_all"/>
+    <item type="id" name="native_menu_single_choice"/>
+    <item type="id" name="native_menu_destructive"/>
+    <string name="choose_folder_title">Choose folder</string>
+    <string name="mailbox_actions_title">Mailbox actions</string>
+    <string name="selected_message_actions_title">Selected message actions</string>
+</resources>
