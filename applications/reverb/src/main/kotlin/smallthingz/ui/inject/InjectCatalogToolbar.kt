@@ -79,9 +79,14 @@ fun injectCatalogToolbar(
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            // Use actual shared title allocation, including RTL and slot/gutter adjustments.
-            measureChildWithMargins(toolbar, widthMeasureSpec, 0, heightMeasureSpec, 0)
-            val compact = inlineTitle.measuredWidth < inlineTitle.maxIntrinsicTextWidth()
+            // Compute the exact child width spec used by LinearLayout, then
+            // the shared slot budget. A pre-measure can return a cached toolbar
+            // size with narrow descendant widths until layout (wide → narrow → wide).
+            val params = toolbar.layoutParams as LayoutParams
+            val toolbarWidthSpec = getChildMeasureSpec(widthMeasureSpec,
+                paddingLeft + paddingRight + params.leftMargin + params.rightMargin, params.width)
+            val titleWidth = toolbar.titleAllocationForWidth(MeasureSpec.getSize(toolbarWidthSpec))
+            val compact = titleWidth < inlineTitle.maxIntrinsicTextWidth()
             inlineTitle.visibility = if (compact) View.INVISIBLE else View.VISIBLE
             compactTitle.visibility = if (compact) View.VISIBLE else View.GONE
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)

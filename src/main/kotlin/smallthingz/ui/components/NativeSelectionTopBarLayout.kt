@@ -20,13 +20,24 @@ open class NativeSelectionTopBarLayout(
 
     private fun dp(value: Float) = (value * touchDensity).roundToInt()
 
+    /** Same title budget used by measure and a parent choosing a responsive title row.
+     * Do not derive it from a child's measured width: Android may restore a cached
+     * parent measurement and defer measuring its children until layout.
+     */
+    internal fun titleAllocationForWidth(widthPx: Int): Int {
+        val size = dp(toolbarStyle.action.selectionSizeDp)
+        val endWidth = if (end.visibility != GONE) size * endSlots else 0
+        val edge = dp(toolbarStyle.selectionEdgeInsetDp)
+        return (widthPx - leftInsetPx - rightInsetPx - edge * 2 - size - endWidth -
+            dp(toolbarStyle.selectionTitleGapDp)).coerceAtLeast(0)
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         val size = dp(toolbarStyle.action.selectionSizeDp)
         val hasEnd = end.visibility != GONE
         val endWidth = if (hasEnd) size * endSlots else 0
-        val edge = dp(toolbarStyle.selectionEdgeInsetDp)
-        val available = (width - leftInsetPx - rightInsetPx - edge * 2 - size - endWidth - dp(toolbarStyle.selectionTitleGapDp)).coerceAtLeast(0)
+        val available = titleAllocationForWidth(width)
         val contentHeight = toolbarStyle.compactHeightPx(touchDensity)
         val actionSpec = exact(size)
         start.measure(actionSpec, actionSpec)

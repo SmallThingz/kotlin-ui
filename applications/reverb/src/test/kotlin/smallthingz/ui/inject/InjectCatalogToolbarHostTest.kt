@@ -60,6 +60,15 @@ class InjectCatalogToolbarHostTest {
                 layout(800)
                 assertEquals(View.VISIBLE, inline.visibility)
                 assertEquals(View.GONE, compact.visibility)
+                // Repeat cached widths and an adjacent width. Actual layout
+                // must restore the original title owner, not merely its visibility.
+                for ((width, isCompact) in listOf(230 to true, 801 to false, 230 to true, 800 to false)) {
+                    layout(width)
+                    assertEquals(if (isCompact) View.INVISIBLE else View.VISIBLE, inline.visibility)
+                    assertEquals(if (isCompact) View.VISIBLE else View.GONE, compact.visibility)
+                    assertEquals(isCompact, inline.measuredWidth < inline.maxIntrinsicTextWidth())
+                    assertEquals(actions, descendants(view).filterIsInstance<NativeThemedToolbarAction>())
+                }
             }
             assertTrue(called.isEmpty())
             actions.forEach { assertTrue(it.accessibilityAction.performClick()) }
