@@ -1,5 +1,6 @@
 package smallthingz.ui.reverb
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
@@ -15,6 +16,7 @@ import android.text.InputType
 import android.text.Spanned
 import android.view.Gravity
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.view.ViewOutlineProvider
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
@@ -193,6 +195,8 @@ open class ReverbBrowserChrome(context: Context, private var chromeTheme: Reverb
         field.copy(outlined = false, filled = true, radiusDp = 24f, minHeightDp = 48f,
             startPaddingDp = 48f, endPaddingDp = 12f, verticalPaddingDp = 8f)).apply {
         hint = addressHint
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        includeFontPadding = false
     }
     // The site action is inside the same filled address silhouette. Reserve its complete
     // input target in the editor padding; text selection and composition remain native.
@@ -225,10 +229,71 @@ open class ReverbBrowserChrome(context: Context, private var chromeTheme: Reverb
     }
     init {
         background = chromeTheme.appearance.backdrops.pageBackground(chromeTheme.palette)
+        chromeToolbar.setPadding(0, dp(4), 0, dp(4))
+        chromeToolbar.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (toolbarHidden && bottom - top != oldBottom - oldTop) showToolbar()
+        }
         addView(chromeToolbar, LayoutParams(-1, -2))
         addView(progress, LayoutParams(-1, -2))
         addView(pageHost, LayoutParams(-1, 0, 1f))
     }
+    var toolbarAtBottom = false
+        private set
+    var toolbarHidden = false
+        private set
+    private var toolbarAnimation: ValueAnimator? = null
+
+    /** Keep the renderer attached, including its current input and video sessions. */
+    fun positionToolbar(atBottom: Boolean) {
+        if (panelClosed || toolbarAtBottom == atBottom) return
+        showToolbar()
+        toolbarAtBottom = atBottom
+        removeView(chromeToolbar)
+        removeView(progress)
+        if (atBottom) {
+            addView(progress)
+            addView(chromeToolbar)
+        } else {
+            addView(chromeToolbar, 0)
+            addView(progress, 1)
+        }
+    }
+
+    fun showToolbar() {
+        toolbarAnimation?.cancel()
+        toolbarAnimation = null
+        toolbarHidden = false
+        applyToolbarOffset(0)
+    }
+
+    /** Change the renderer's viewport along with the bar, including during a reversal. */
+    fun animateToolbarHidden(hidden: Boolean) {
+        if (panelClosed || toolbarHidden == hidden || chromeToolbar.visibility != VISIBLE) return
+        toolbarHidden = hidden
+        toolbarAnimation?.cancel()
+        val params = chromeToolbar.layoutParams as LayoutParams
+        val from = if (toolbarAtBottom) params.bottomMargin else params.topMargin
+        toolbarAnimation = ValueAnimator.ofInt(from, if (hidden) -chromeToolbar.height else 0).apply {
+            duration = 180
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { applyToolbarOffset(it.animatedValue as Int) }
+            start()
+        }
+    }
+
+    private fun applyToolbarOffset(value: Int) {
+        val params = chromeToolbar.layoutParams as LayoutParams
+        if (params.topMargin + params.bottomMargin == value) return
+        params.topMargin = if (toolbarAtBottom) 0 else value
+        params.bottomMargin = if (toolbarAtBottom) value else 0
+        chromeToolbar.requestLayout()
+    }
+
+    /** Match the empty renderer canvas to the requested website scheme before first paint. */
+    fun bindRendererScheme(renderer: android.webkit.WebView, dark: Boolean) {
+        renderer.setBackgroundColor(if (dark) android.graphics.Color.rgb(18, 18, 18) else android.graphics.Color.WHITE)
+    }
+
     /** Repaint retained presentation only; never bind editor text or touch renderer ownership. */
     fun bindTheme(theme: ReverbTheme) {
         if (panelClosed || chromeTheme === theme) return
@@ -288,6 +353,7 @@ open class ReverbBrowserChrome(context: Context, private var chromeTheme: Reverb
     fun attachToBrowserHost(host: FrameLayout) { host.addView(this, FrameLayout.LayoutParams(-1, -1)) }
     override fun close() {
         if (panelClosed) return
+        showToolbar()
         super.close()
         onChromeAction = null; chromeInputAllowed = null; canSwipeToolbar = null; onToolbarSwipe = null
         siteAction.close(); tabsAction.close(); menuAction.close()
