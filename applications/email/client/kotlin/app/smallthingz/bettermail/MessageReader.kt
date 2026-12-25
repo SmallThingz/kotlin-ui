@@ -36,6 +36,7 @@ import smallthingz.ui.components.NativeTextStyle
 internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private val colors = ui.palette
     private var viewEpoch = 0L
+    private var sourceJobsReady = false
     private fun dp(value: Int) = ui.dp(value)
     private fun label(size: Float, line: Float, weight: Int = 400) =
         NativeText(ui, colors.pageControls, NativeTextStyle(size, line, weight)).apply {
@@ -232,6 +233,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     }
 
     init {
+        sourceJobsReady = true
         addView(plain)
         addView(header, -1, -2)
     }
@@ -413,7 +415,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
 
     override fun onVisibilityChanged(changedView:View,visibility:Int) {
         super.onVisibilityChanged(changedView,visibility)
-        if(visibility!=View.VISIBLE)retireView()
+        if(sourceJobsReady && visibility!=View.VISIBLE)retireView()
     }
 
     private fun reset() {
