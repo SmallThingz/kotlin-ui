@@ -423,6 +423,13 @@ class MainActivity : AppCompatActivity() {
         web = null
     }
 
+    private fun admitReaderAction(page: JSONObject, row: JSONObject): Boolean {
+        if (!inPage && editor == null && model.reading &&
+            MessageListProjection.admitsReaderAction(page, model.page.value, row)) return true
+        notice("Message changed. Choose the message again.")
+        return false
+    }
+
     private fun render() {
         if (inPage) return
         val page = model.page.value
@@ -482,7 +489,7 @@ class MainActivity : AppCompatActivity() {
             destinations(listOf(row))
             val starred = row.optBoolean("star")
             action(if (starred) "★  Remove star" else "☆  Star") {
-                model.send("star", row.getInt("id"))
+                if (admitReaderAction(page, row)) model.send("star", row.getInt("id"))
             }
             if (page.optBoolean("trash")) action("Trash", Glyph.Delete) {
                 actions.trash(listOf(row), row.getInt("id"))
@@ -494,7 +501,9 @@ class MainActivity : AppCompatActivity() {
                     setOnMenuItemClickListener { attachments(page); true }
                 }
             }
-            action(if (row.optBoolean("read")) "Mark unread" else "Mark read") { model.send("seen", row.getInt("id")) }
+            action(if (row.optBoolean("read")) "Mark unread" else "Mark read") {
+                if (admitReaderAction(page, row)) model.send("seen", row.getInt("id"))
+            }
             val images = toolbar.menu.add(0, actionId++, 0, "Load images").apply {
                 isVisible = false
                 setOnMenuItemClickListener { reader().images(); true }
@@ -739,6 +748,7 @@ class MainActivity : AppCompatActivity() {
                 swipeLeft = swipe(mailSettings.left), swipeRight = swipe(mailSettings.right),
             )
             val item = items[position]
+            val binding = projection.actionBinding(item)
             val message = NativeMessageItemView.Message(
                 item.getInt("id"), item.label("subject"), item.label("sender"), item.label("address"),
                 item.label("preview"), item.optBoolean("read"), item.optBoolean("star"),
@@ -746,7 +756,13 @@ class MainActivity : AppCompatActivity() {
                 attachments = item.optBoolean("attachments"), threadCount = item.optInt("threadCount"),
                 account = accountLabel(item),
             )
-            row.bind(message, message.id in selection, if (item.isNull("date")) "" else timestamp(item.getLong("date")))
+            row.bind(message, message.id in selection, if (item.isNull("date")) "" else timestamp(item.getLong("date")),
+                binding) { id ->
+                val admitted = !inPage && editor == null && !model.reading &&
+                    projection.admitsAction(binding, model.page.value, id)
+                if (!admitted) notice("Message changed. Choose the message again.")
+                admitted
+            }
             return row
         }
     }

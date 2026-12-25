@@ -161,4 +161,50 @@ class MessageListProjectionTest {
         assertTrue(update(different, 1))
         assertTrue(selection.isEmpty())
     }
+    @Test fun sameNumericIdMustNotReplayActionAfterPageOrProjectionChange() {
+        val projection = MessageListProjection()
+        val selection = linkedSetOf<Int>()
+        val old = row(0, "old", "First")
+        val initial = page(old)
+        projection.update(initial, "", labels, selection)
+        val bound = projection.actionBinding(old)
+        assertTrue(projection.admitsAction(bound, initial, 0))
+        assertFalse(projection.admitsAction(bound, initial, 1))
+        val replacement = row(0, "new", "Second")
+        val next = page(replacement)
+        // Model can publish before ListView rebinds the old row.
+        assertFalse(projection.admitsAction(bound, next, 0))
+        projection.update(next, "", labels, selection)
+        assertFalse(projection.admitsAction(bound, next, 0))
+        val fresh = projection.actionBinding(replacement)
+        assertTrue(projection.admitsAction(fresh, next, 0))
+        assertNotEquals(bound, fresh)
+        assertEquals(fresh, projection.actionBinding(replacement))
+        projection.update(next, "absent", labels, selection)
+        assertFalse(projection.admitsAction(fresh, next, 0))
+    }
+
+    @Test fun readerAndWarmCopyRequireExactBoundPageAndRow() {
+        val projection = MessageListProjection()
+        val selection = linkedSetOf<Int>()
+        val shared = row(0, "first", "First")
+        val first = page(shared).put("selected", 0)
+        projection.update(first, "", labels, selection)
+        val bound = projection.actionBinding(shared)
+        assertTrue(MessageListProjection.admitsReaderAction(first, first, shared))
+        val copied = page(shared, warmed = true).put("selected", 0)
+        assertFalse(MessageListProjection.admitsReaderAction(first, copied, shared))
+        assertFalse(projection.admitsAction(bound, copied, 0))
+        projection.update(copied, "", labels, selection)
+        assertNotEquals(bound, projection.actionBinding(shared))
+        assertTrue(MessageListProjection.admitsReaderAction(copied, copied, shared))
+        assertFalse(MessageListProjection.admitsReaderAction(copied, copied, row(0, "first", "First")))
+        for (malformed in listOf<Any>("0", 0.0, 4294967296L, -1, JSONObject.NULL)) {
+            copied.put("selected", malformed)
+            assertFalse("Malformed selected ID must not coerce: $malformed",
+                MessageListProjection.admitsReaderAction(copied, copied, shared))
+        }
+        copied.put("selected", 0L)
+        assertTrue(MessageListProjection.admitsReaderAction(copied, copied, shared))
+    }
 }

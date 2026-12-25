@@ -57,6 +57,11 @@ class NativeMessageItemView(
 ) : FrameLayout(context) {
     private enum class Row { SELECTED_PRIMARY, SELECTED_SURFACE, ACTIVE_SURFACE, UNREAD_SURFACE, PAGE }
     private var messageId = -1
+    private var actionOwner: Any? = null
+    private var actionAdmission: ((Int) -> Boolean)? = null
+    private fun boundAction(callback: (Int) -> Unit) {
+        if (actionAdmission?.invoke(messageId) != false) callback(messageId)
+    }
     private var unread = false
     private var selectedRow = false
     private var activeRow = false
@@ -128,8 +133,8 @@ class NativeMessageItemView(
             rowSurface,
             GradientDrawable().apply { setColor(Color.WHITE) },
         )
-        setOnClickListener { onOpen(messageId) }
-        if (!unified) setOnLongClickListener { onSelect(messageId); true }
+        setOnClickListener { boundAction(onOpen) }
+        if (!unified) setOnLongClickListener { boundAction(onSelect); true }
         if (swipe) bindSwipe(this)
 
         // Product density is fixed compact; retain the classic 4dp/16dp padding.
@@ -210,12 +215,12 @@ class NativeMessageItemView(
         actionTarget(
             R.id.message_list_avatar, showAvatar && !unified, selectedRow,
             context.getString(if (selectedRow) R.string.swipe_action_deselect else R.string.swipe_action_select),
-            { onSelect(messageId) }, widthDp = 72, atStart = true,
+            { boundAction(onSelect) }, widthDp = 72, atStart = true,
         )
         actionTarget(
             R.id.message_list_star, showStar, filledStar,
             context.getString(if (filledStar) R.string.swipe_action_remove_star else R.string.swipe_action_add_star),
-            action = { onStar(messageId) },
+            action = { boundAction(onStar) },
         )
 
     }
@@ -252,8 +257,8 @@ class NativeMessageItemView(
             if (e.actionMasked == android.view.MotionEvent.ACTION_UP || e.actionMasked == android.view.MotionEvent.ACTION_CANCEL) {
                 view.animate().translationX(0f).setDuration(150).start()
                 if (e.actionMasked == android.view.MotionEvent.ACTION_UP) {
-                    if (dx <= -dp(56)) swipeLeft?.invoke(messageId)
-                    else if (dx >= dp(56)) swipeRight?.invoke(messageId)
+                    if (dx <= -dp(56)) swipeLeft?.let(::boundAction)
+                    else if (dx >= dp(56)) swipeRight?.let(::boundAction)
                 }
                 dx = 0f
             }
@@ -268,9 +273,11 @@ class NativeMessageItemView(
         val forwarded: Boolean = false, val attachments: Boolean = false, val threadCount: Int = 0, val account: String = "",
     )
 
-    fun bind(item: Message, selected: Boolean, date: String) {
+    fun bind(item: Message, selected: Boolean, date: String) = bind(item, selected, date, null, null)
+
+    fun bind(item: Message, selected: Boolean, date: String, owner: Any?, admission: ((Int) -> Boolean)?) {
         val id = item.id
-        if (messageId != id) {
+        if (messageId != id || actionOwner != owner) {
             cancelBindingInput()
             animate().cancel()
             translationX = 0f
@@ -279,6 +286,8 @@ class NativeMessageItemView(
         val previousIcon = statusIcon()
         val previousStar = filledStar
         messageId = id
+        actionOwner = owner
+        actionAdmission = admission
         selectedRow = selected && !unified
         unread = !item.read
         activeRow = item.active
@@ -362,7 +371,7 @@ class NativeMessageItemView(
         }
     }
 
-    /** Cancel input before changing message identity, never for same-message state updates. */
+    /** Cancel input before changing message/binding identity, never for same-owner state updates. */
     fun cancelBindingInput() {
         if (gestureInProgress) {
             val now = SystemClock.uptimeMillis()
