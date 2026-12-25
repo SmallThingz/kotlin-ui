@@ -85,6 +85,69 @@ class ReverbBrowserChromeIntegrationTest {
         } finally { main { popup?.close(); activity.finish() } }
     }
 
+    @Test fun overflowNavigationStripFollowsToolbarEdgeAndRemainsVisibleWhenMenuScrolls() {
+        val activity = activity()
+        var popup: ReverbBrowserChromePopup? = null
+        try {
+            for (rtl in listOf(false, true)) for (bottom in listOf(false, true)) {
+                lateinit var anchor: View
+                main {
+                    val host = FrameLayout(activity)
+                    host.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                    anchor = View(activity).apply { isFocusableInTouchMode = true }
+                    val size = (48 * activity.resources.displayMetrics.density).toInt()
+                    host.addView(anchor, FrameLayout.LayoutParams(size, size,
+                        (if (bottom) Gravity.BOTTOM else Gravity.TOP) or Gravity.END))
+                    activity.setContentView(host)
+                }
+                awaitReady(anchor)
+                val labels = listOf("Back", "Forward", "Refresh", "Close")
+                val menu = ReverbBrowserChromeMenuContent("Menu",
+                    navigation = labels.mapIndexed { i, label -> ReverbBrowserChromeAction(
+                        "nav-$i", label, ReverbBrowserChromeIcon.Shared(ReverbIcon.Back)) },
+                    rows = List(40) { i -> ReverbBrowserChromeRow("row-$i", "Setting $i") },
+                    navigationAtBottom = bottom)
+                main {
+                    popup = ReverbBrowserChromePopup(anchor, ReverbDesign.theme(activity, false),
+                        ReverbBrowserChromeMenuKind.NAVIGATION, menu, { true }, {}, {})
+                    assertTrue(popup!!.show())
+                }
+                val current = requireNotNull(popup)
+                awaitPopup(current)
+                lateinit var scroll: ScrollView
+                lateinit var strip: ViewGroup
+                main {
+                    scroll = current.panel.descendants().filterIsInstance<ScrollView>().single()
+                    val actions = current.panel.descendants().filterIsInstance<ReverbBrowserChromeActionView>().toList()
+                    assertEquals(4, actions.size)
+                    strip = actions.first().parent as ViewGroup
+                    assertTrue(actions.all { it.parent === strip })
+                    val body = strip.parent as ViewGroup
+                    assertSame(strip, body.getChildAt(if (bottom) body.childCount - 1 else 0))
+                    assertEquals(bottom, current.window.isAboveAnchor)
+                    assertEquals(if (rtl) actions.reversed() else actions, actions.sortedBy { it.left })
+                    assertTrue(actions.all { it.width > 0 && it.height > 0 && it.left >= 0 && it.right <= strip.width })
+                }
+                await("Adjacent navigation strip is fully visible", { "scrollY=${scroll.scrollY}; ${viewState(strip)}" }) {
+                    val rect = Rect()
+                    strip.getGlobalVisibleRect(rect) && rect.height() >= strip.height - 1 &&
+                        if (bottom) scroll.scrollY > 0 else scroll.scrollY == 0
+                }
+                // A later layout cannot steal focus or scroll back to the initial edge.
+                main {
+                    scroll.scrollTo(0, if (bottom) 0 else ((strip.parent as View).height - scroll.height).coerceAtLeast(0))
+                    scroll.requestLayout()
+                }
+                instrumentation.waitForIdleSync()
+                main {
+                    if (bottom) assertEquals(0, scroll.scrollY) else assertTrue(scroll.scrollY > 0)
+                    current.close()
+                }
+                awaitReady(anchor)
+            }
+        } finally { main { popup?.close(); activity.finish() } }
+    }
+
     @Test fun popupRejectsDisabledHiddenDetachedAndClosedOwners() {
         val activity = activity()
         lateinit var gate: Gate

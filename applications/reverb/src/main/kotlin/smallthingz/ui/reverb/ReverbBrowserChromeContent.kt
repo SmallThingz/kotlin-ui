@@ -25,7 +25,8 @@ enum class ReverbBrowserChromeMenuKind { NAVIGATION, HISTORY, SITE, EXTERNAL_LIN
 data class ReverbBrowserChromeMenuContent(val title: String,
     val heading: String? = null, val detail: String? = null,
     val navigation: List<ReverbBrowserChromeAction> = emptyList(),
-    val site: ReverbBrowserChromeSite? = null, val rows: List<ReverbBrowserChromeRow> = emptyList())
+    val site: ReverbBrowserChromeSite? = null, val rows: List<ReverbBrowserChromeRow> = emptyList(),
+    val navigationAtBottom: Boolean = false)
 
 internal class ReverbBrowserChromeMenuBody(context: Context, theme: ReverbTheme,
     content: ReverbBrowserChromeMenuContent, onAction: (String) -> Unit,
@@ -42,13 +43,14 @@ internal class ReverbBrowserChromeMenuBody(context: Context, theme: ReverbTheme,
         }
         content.heading?.let { addView(paragraph(it, true), LayoutParams(-1, -2)) }
         content.detail?.let { addView(paragraph(it, false), LayoutParams(-1, -2)) }
-        if (content.navigation.isNotEmpty()) addView(LinearLayout(context).apply {
+        val navigation = if (content.navigation.isEmpty()) null else LinearLayout(context).apply {
             content.navigation.forEach { action ->
                 val button = ReverbBrowserChromeActionView(context, theme, action, onAction)
                 owned.add(button)
                 addView(button, LayoutParams(0, -2, 1f))
             }
-        }, LayoutParams(-1, -2))
+        }
+        if (!content.navigationAtBottom) navigation?.let { addView(it, LayoutParams(-1, -2)) }
         content.site?.let {
             val row = reverbBrowserPanelSiteIdentity(context, theme, it.origin, it.connection, it.icon.drawable(context, theme))
             row.applyPalette(menuColors)
@@ -61,6 +63,9 @@ internal class ReverbBrowserChromeMenuBody(context: Context, theme: ReverbTheme,
             owned.add(row)
             addView(row.view, LayoutParams(-1, -2))
         }
+        // Bottom browser chrome opens above its menu anchor. Keep the same
+        // navigation strip at that adjacent edge, not at the far menu edge.
+        if (content.navigationAtBottom) navigation?.let { addView(it, LayoutParams(-1, -2)) }
     }
     override fun close() {
         if (panelClosed) return

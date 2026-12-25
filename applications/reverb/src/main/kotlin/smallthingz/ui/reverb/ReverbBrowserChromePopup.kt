@@ -70,7 +70,10 @@ class ReverbBrowserChromePopup(
     private val actions = (content.navigation.map { it.id to it.enabled } + content.rows.mapNotNull { row ->
         row.id?.let { it to row.enabled }
     }).also { require(it.map { action -> action.first }.distinct().size == it.size) { "Menu action IDs must be unique" } }.toMap()
-    private val body = ReverbBrowserChromeMenuBody(anchor.context, theme, content, ::choose)
+    private val trailingNavigation = kind == ReverbBrowserChromeMenuKind.NAVIGATION &&
+        content.navigationAtBottom && content.navigation.isNotEmpty()
+    private val body = ReverbBrowserChromeMenuBody(anchor.context, theme,
+        if (content.navigationAtBottom == trailingNavigation) content else content.copy(navigationAtBottom = trailingNavigation), ::choose)
     private val scroll: ScrollView = object : ScrollView(anchor.context), NativeInputGate {
         private var blockedGesture = true
         private var dismissKey: Int? = null
@@ -153,6 +156,15 @@ class ReverbBrowserChromePopup(
         return try {
             if (!position()) { close(); false } else {
                 panel.expanded(true)
+                if (trailingNavigation) scroll.doOnLayout {
+                    // A tall menu can scroll. Reveal the adjacent strip once
+                    // after initial layout, without requesting keyboard focus
+                    // or resetting the user's later scroll on popup reflow.
+                    scroll.post {
+                        if (!closed && window.isShowing)
+                            scroll.scrollTo(0, (body.height - scroll.height).coerceAtLeast(0))
+                    }
+                }
                 true
             }
         } catch (failure: WindowManager.BadTokenException) {
