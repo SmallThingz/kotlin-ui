@@ -27,6 +27,7 @@ class ReverbBrowserChromeControlsScroll(context: Context, private var theme: Rev
         ReverbTextSurface.invalidate(this)
     }
     private var anchorBottom = false
+    private var previousEnd = 0
 
     fun showBrowserDisclosure(show: Boolean, atBottom: Boolean = false) {
         if (disclosure == show && anchorBottom == atBottom) return
@@ -38,9 +39,10 @@ class ReverbBrowserChromeControlsScroll(context: Context, private var theme: Rev
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         // Keep the nearest match visible as the keyboard resizes the viewport.
-        val followEnd = anchorBottom && (!isLaidOut || !canScrollVertically(1))
+        val followEnd = anchorBottom && scrollY >= previousEnd
         super.onLayout(changed, l, t, r, b)
-        if (followEnd && childCount > 0) scrollTo(0, getChildAt(0).bottom)
+        previousEnd = if (childCount == 0) 0 else (getChildAt(0).bottom + paddingBottom - height).coerceAtLeast(0)
+        if (followEnd) scrollTo(0, previousEnd)
     }
 
     override fun onMeasure(w: Int, h: Int) {
