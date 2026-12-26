@@ -39,6 +39,9 @@ Include `<smallthingz/sharp_style.hpp>` and install a
 QStyleFactory. The proxy owns its base. Menus use sharp rendering globally.
 Call `smallthingz::useSlimBar(bar)` and `smallthingz::useFlatTabs(tabs)` before
 layout to opt individual controls in. Native widgets keep input handling.
+For both scrollbars of a view, call `smallthingz::useSlimBars(view, "resultsBar")`.
+Pass separate vertical and horizontal names when needed. This configures the
+current bars in place. Repeat after replacing either bar.
 `WindowMenuBar` supports dragging and maximizing from unused space.
 
 `ChromePalette` preserves native Window when it differs from Base and adds

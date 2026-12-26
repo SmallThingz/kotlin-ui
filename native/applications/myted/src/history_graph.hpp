@@ -101,7 +101,7 @@ protected:
     }
     void mouseDoubleClickEvent(QMouseEvent *e)override{if(e->button()==Qt::LeftButton){int i=hit(e->position());if(i>=0&&activate){activate(i);e->accept();return;}}QAbstractScrollArea::mouseDoubleClickEvent(e);}
 public:
-    explicit HistoryGraph(QWidget *parent=nullptr):QAbstractScrollArea(parent){verticalScrollBar()->setObjectName("historyVerticalScrollBar");smallthingz::useSlimBar(verticalScrollBar());horizontalScrollBar()->setObjectName("historyHorizontalScrollBar");smallthingz::useSlimBar(horizontalScrollBar());setViewportMargins(0,0,0,0);viewport()->setAttribute(Qt::WA_OpaquePaintEvent);setFocusPolicy(Qt::StrongFocus);}
+    explicit HistoryGraph(QWidget *parent=nullptr):QAbstractScrollArea(parent){smallthingz::useSlimBars(*this, "historyVerticalScrollBar", "historyHorizontalScrollBar");setViewportMargins(0,0,0,0);viewport()->setAttribute(Qt::WA_OpaquePaintEvent);setFocusPolicy(Qt::StrongFocus);}
     std::function<void(int)> activate;
     void sync(QObject *source,quint64 generation,const void* history,const QFont& f,const QPalette& colors,bool isDark){
         const bool style=font()!=f||palette()!=colors||dark!=isDark;

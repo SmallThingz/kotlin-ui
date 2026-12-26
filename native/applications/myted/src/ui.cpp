@@ -598,8 +598,7 @@ class Window : public QMainWindow {
         list->setSelectionMode(QAbstractItemView::SingleSelection);
         list->setSelectionBehavior(QAbstractItemView::SelectRows);
         list->setTextElideMode(Qt::ElideMiddle);
-        list->verticalScrollBar()->setObjectName("closedBuffersScrollBar");smallthingz::useSlimBar(list->verticalScrollBar());
-        list->horizontalScrollBar()->setObjectName("closedBuffersScrollBar");smallthingz::useSlimBar(list->horizontalScrollBar());
+        smallthingz::useSlimBars(*list, "closedBuffersScrollBar");
         const auto scratch=tr("Unsaved buffer");
         for(int index=0;index<rows.size();++index){
             const auto entry=rows[index].toObject();

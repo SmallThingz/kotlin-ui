@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "repos": {
+    "myfm": "a39cc8ab9ca77cb514d41d2477f5baa2a563c1cf",
+    "myted": "e039e21a321248147f14d2ade902351c085e9d7c"
+  },
+  "cases": {
+    "myfm:sidebar-narrow": {
+      "selector": "myfm:tests/ui_sidebar_narrow.py",
+      "boundary": ["myfm:tests/ui_sidebar_narrow.py", "myfm:ui/", "myfm:src/", "myfm:ui-model/", "myfm:myfm.pro", "myfm:build/myfm"]
+    },
+    "myfm:sidebar-resize": {
+      "selector": "myfm:tests/ui_sidebar_resize.py",
+      "boundary": ["myfm:tests/ui_sidebar_resize.py", "myfm:ui/", "myfm:src/", "myfm:ui-model/", "myfm:myfm.pro", "myfm:build/myfm"]
+    },
+    "myted:history-alloc": {
+      "selector": "myted:tests/history_codec_alloc.rs",
+      "boundary": ["myted:tests/history_codec_alloc.rs", "myted:src/history_codec.rs", "myted:Cargo.lock", "myted:Cargo.toml", "myted:build.rs"]
+    },
+    "myted:launcher-alias": {
+      "selector": "myted:tests/launcher_alias.sh",
+      "boundary": ["myted:tests/launcher_alias.sh", "myted:packaging/myted.desktop", "myted:packaging/myted.svg", "myted:PKGBUILD", "myted:install.sh"]
+    }
+  }
+}

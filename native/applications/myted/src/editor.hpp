@@ -1149,8 +1149,7 @@ public:
             return;
         }
         completionPopup=completer->popup();
-        completionPopup->verticalScrollBar()->setObjectName("completionScrollBar");smallthingz::useSlimBar(completionPopup->verticalScrollBar());
-        completionPopup->horizontalScrollBar()->setObjectName("completionScrollBar");smallthingz::useSlimBar(completionPopup->horizontalScrollBar());
+        smallthingz::useSlimBars(*completionPopup, "completionScrollBar");
         auto r = cursorRect();
         r.setWidth(240);
         completer->complete(r);

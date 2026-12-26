@@ -1,0 +1,38 @@
+{
+  "myfm": {
+    "commit": "a39cc8ab9ca77cb514d41d2477f5baa2a563c1cf",
+    "tree": "fb60072fa878edf49e77a4dda81525659c595aab",
+    "selectors": {
+      "myfm:sidebar-narrow": {
+        "path": "tests/ui_sidebar_narrow.py",
+        "url": "https://github.com/ItsMeSamey/myfm/blob/a39cc8ab9ca77cb514d41d2477f5baa2a563c1cf/tests/ui_sidebar_narrow.py",
+        "blob": "2f29c58c51e335cfadd1d15157ff27f57c8cd19b",
+        "sha256": "4ba421c1a6edc90de08cfc512ae4c25a81de640a7e55d5172b2ba4b76dea4b13"
+      },
+      "myfm:sidebar-resize": {
+        "path": "tests/ui_sidebar_resize.py",
+        "url": "https://github.com/ItsMeSamey/myfm/blob/a39cc8ab9ca77cb514d41d2477f5baa2a563c1cf/tests/ui_sidebar_resize.py",
+        "blob": "315bff17cbac48ad9d9d7fcab3d278d7e07fd19f",
+        "sha256": "b2f01b56ef03e678d05477ef7ec17e3be4fcb266b994a1f99756aa7283a1ca0f"
+      }
+    }
+  },
+  "myted": {
+    "commit": "e039e21a321248147f14d2ade902351c085e9d7c",
+    "tree": "351bbdddb1a03b5f84f05eefdb3fa472b5b76239",
+    "selectors": {
+      "myted:history-alloc": {
+        "path": "tests/history_codec_alloc.rs",
+        "url": "https://github.com/ItsMeSamey/myted/blob/e039e21a321248147f14d2ade902351c085e9d7c/tests/history_codec_alloc.rs",
+        "blob": "970c62256a778af84768ca328e48173e5427e421",
+        "sha256": "cac40a48c7744adfaa797594d3425a9d4c0ebb1697ae47045423be02dd384a55"
+      },
+      "myted:launcher-alias": {
+        "path": "tests/launcher_alias.sh",
+        "url": "https://github.com/ItsMeSamey/myted/blob/e039e21a321248147f14d2ade902351c085e9d7c/tests/launcher_alias.sh",
+        "blob": "daddd50e7aeeb371553f8ced8a8a01e6c137fd49",
+        "sha256": "1f470ed67550922001a2b8fafd2bdc6da7f366505bcbd915579730619e7282cc"
+      }
+    }
+  }
+}

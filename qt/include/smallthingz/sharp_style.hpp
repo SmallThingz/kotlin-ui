@@ -11,6 +11,18 @@
 // QMenu and QScrollBar still own navigation, actions and input dispatch.
 namespace smallthingz {
 inline void useSlimBar(QScrollBar *bar) { bar->setProperty("smallthingzSlim", true); }
+inline void useSlimBars(QAbstractScrollArea &area, const QString &verticalName,
+                        const QString &horizontalName)
+{
+    area.verticalScrollBar()->setObjectName(verticalName);
+    useSlimBar(area.verticalScrollBar());
+    area.horizontalScrollBar()->setObjectName(horizontalName);
+    useSlimBar(area.horizontalScrollBar());
+}
+inline void useSlimBars(QAbstractScrollArea &area, const QString &name)
+{
+    useSlimBars(area, name, name);
+}
 inline void useFlatTabs(QTabBar *tabs) { tabs->setProperty("smallthingzFlatTabs", true); }
 
 class SharpMenuStyle final:public detail::ScrollStyle<QPalette::Base, true>, public detail::TooltipSurface {

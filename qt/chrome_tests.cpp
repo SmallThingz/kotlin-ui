@@ -32,6 +32,24 @@ int main(int argc, char **argv)
     menu->resize(menu->sizeHint());
     CHECK(menu->grab().toImage().pixelColor(2, 2).rgba() == chrome.rgba());
 
+    QAbstractScrollArea list;
+    auto *vertical = list.verticalScrollBar();
+    auto *horizontal = list.horizontalScrollBar();
+    vertical->setRange(0, 100);
+    vertical->setValue(35);
+    vertical->setTracking(false);
+    useSlimBars(list, "closedBuffersScrollBar");
+    for (auto *axis : {vertical, horizontal}) {
+        CHECK(axis->objectName() == "closedBuffersScrollBar");
+        CHECK(style->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, axis) == 6);
+    }
+    useSlimBars(list, "historyVerticalScrollBar", "historyHorizontalScrollBar");
+    CHECK(list.verticalScrollBar() == vertical && list.horizontalScrollBar() == horizontal);
+    CHECK(vertical->objectName() == "historyVerticalScrollBar");
+    CHECK(horizontal->objectName() == "historyHorizontalScrollBar");
+    CHECK(vertical->value() == 35 && !vertical->hasTracking());
+    CHECK(!list.viewport()->property("smallthingzSlim").isValid());
+
     QScrollBar scroll(Qt::Vertical);
     CHECK(style->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, &scroll) ==
           style->baseStyle()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, &scroll));
