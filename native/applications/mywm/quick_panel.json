@@ -1,0 +1,10 @@
+{
+  "schema": "mywm.quick-panel.v1",
+  "height": 390,
+  "linear_rows": {"top": 44, "pitch": 38},
+  "tile_rows": {"top": 166, "pitch": 51, "left": 12, "horizontal_pitch": 191},
+  "final_row_top": 272,
+  "audio_buttons": {"speaker_x": 12, "microphone_x": 48, "width": 34, "top_offset": 4, "height": 30},
+  "sliders": {"center_offset": 19, "normal": {"x": 52, "width": 174, "hit_left": 6, "hit_right": 6}, "volume": {"x": 90, "width": 136, "hit_left": 4, "hit_right": 6}},
+  "cross_strokes": [[[4, 4], [16, 16]], [[4, 16], [16, 4]]]
+}
