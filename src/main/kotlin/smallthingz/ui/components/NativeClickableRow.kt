@@ -72,7 +72,8 @@ abstract class NativeClickableRow(
     /** Explicit secondary action; the native controller owns long-press consumption. */
     internal fun bindRowLongClick(label: CharSequence?, action: (() -> Boolean)?) {
         val hadAction = hasRowLongAction
-        if (!hadAction && action == null) return
+        // Rebinding unchanged details must not cancel a press already owned by this row.
+        if (rowLongClick === action && (action == null || rowLongClickLabel == label)) return
         val previousLabel = rowLongClickLabel
         input.cancel()
         rowLongClick = action
