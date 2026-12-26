@@ -7,6 +7,7 @@ HEADERS += "$$PWD/include/smallthingz/widgets.hpp" \
            "$$PWD/include/smallthingz/overview.hpp"
 HEADERS += "$$PWD/include/smallthingz/sharp_style.hpp" \
            "$$PWD/include/smallthingz/surface_palette.hpp" \
+           "$$PWD/include/smallthingz/icon_theme.hpp" \
            "$$PWD/include/smallthingz/system_palette.hpp" \
            "$$PWD/include/smallthingz/surface_color.hpp" \
            "$$PWD/include/smallthingz/tooltip.hpp" \

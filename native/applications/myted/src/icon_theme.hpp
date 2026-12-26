@@ -1,5 +1,6 @@
 #pragma once
 #include <QtWidgets>
+#include <smallthingz/icon_theme.hpp>
 #include <smallthingz/system_palette.hpp>
 
 // GTK-backed Qt on Wayland can return a valid but different icon theme,
@@ -27,10 +28,7 @@ class IconThemeFollower final : public QObject {
             QSettings settings(path,QSettings::IniFormat);
             const auto name=settings.value("Icons/Theme").toString().trimmed();
             if(name.isEmpty())continue;
-            if(name=="."||name==".."||name.contains('/')||name.contains('\\'))break;
-            for(const auto &root:roots)if(QFileInfo(QDir(root).filePath(name+"/index.theme")).isFile()){
-                out.name=name;break;
-            }
+            out.name=smallthingz::installedIconTheme(name,roots);
             break; // An invalid explicit choice uses Qt's platform fallback.
         }
         return out;
@@ -54,11 +52,7 @@ class IconThemeFollower final : public QObject {
         if(!roots.contains("/usr/share/icons"))roots.append("/usr/share/icons");
         auto configured=readConfig(roots);
         const bool systemPalette=smallthingz::SystemPalette::apply();
-        if(systemPalette&&(configured.name=="breeze"||configured.name=="breeze-dark")){
-            const auto p=qApp->palette();
-            const auto variant=p.color(QPalette::Window).lightness()<p.color(QPalette::WindowText).lightness()?QStringLiteral("breeze-dark"):QStringLiteral("breeze");
-            for(const auto &root:roots)if(QFileInfo(QDir(root).filePath(variant+"/index.theme")).isFile()){configured.name=variant;break;}
-        }
+        if(systemPalette)configured.name=smallthingz::matchingIconTheme(configured.name,roots,qApp->palette());
         rearm(configured.files,configured.dirs);
         // If a previously overridden choice is removed or replaced, first
         // ask Qt for its native theme again. Never override when it matches.

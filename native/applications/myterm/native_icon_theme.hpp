@@ -3,9 +3,9 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QIcon>
-#include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <smallthingz/icon_theme.hpp>
 #include <smallthingz/system_palette.hpp>
 namespace SystemPalette = smallthingz::SystemPalette;
 #include <functional>
@@ -38,16 +38,7 @@ public:
         watchConfig();systemPalette_=SystemPalette::apply();apply();
     }
     static QString configured(const QStringList &roots){
-        for(const auto &location:QStandardPaths::standardLocations(QStandardPaths::GenericConfigLocation)){
-            QSettings settings(QDir(location).filePath("kdeglobals"),QSettings::IniFormat);
-            const auto name=settings.value("Icons/Theme").toString().trimmed();
-            if(name.isEmpty())continue;
-            if(name=="."||name==".."||name.contains('/')||name.contains('\\'))return {};
-            for(const auto &root:roots)
-                if(QFileInfo(QDir(root).filePath(name+"/index.theme")).isFile())return name;
-            return {}; // Invalid explicit choice: native Qt fallback.
-        }
-        return {};
+        return smallthingz::configuredIconTheme(roots);
     }
     bool apply(){
         if(!enabled_)return false;
@@ -58,11 +49,7 @@ public:
         const bool rootsChanged=roots!=QIcon::themeSearchPaths();
         if(rootsChanged)QIcon::setThemeSearchPaths(roots);
         auto selected=configured(roots);
-        if(systemPalette_&&(selected=="breeze"||selected=="breeze-dark")){
-            const auto p=qApp->palette();
-            const auto variant=p.color(QPalette::Window).lightness()<p.color(QPalette::WindowText).lightness()?QStringLiteral("breeze-dark"):QStringLiteral("breeze");
-            for(const auto &root:roots)if(QFileInfo(QDir(root).filePath(variant+"/index.theme")).isFile()){selected=variant;break;}
-        }
+        if(systemPalette_)selected=smallthingz::matchingIconTheme(selected,roots,qApp->palette());
         if(!selected.isEmpty()){
             if(QIcon::themeName()!=selected){
                 QIcon::setThemeName(selected);overridden_=true;

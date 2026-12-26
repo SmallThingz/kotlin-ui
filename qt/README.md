@@ -44,6 +44,13 @@ layout to opt individual controls in. Native widgets keep input handling.
 `ChromePalette` preserves native Window when it differs from Base and adds
 contrast when the two coincide. Call `refreshTooltipPalette` on palette changes.
 The separate `system_palette.hpp` offers an opt-in MyWM KDE fallback.
+For KDE icon preferences, include `<smallthingz/icon_theme.hpp>`. Use
+`configuredIconTheme(roots)` or, when watching configuration files yourself,
+`installedIconTheme(trimmedName, roots)`. An empty result requests native
+fallback. Only when `SystemPalette::apply()` succeeds, pass the result to
+`matchingIconTheme(name, roots, app.palette())` to follow Breeze contrast.
+These functions leave QIcon search paths and individual icon lookup to the caller.
+
 These headers need Qt Widgets and C++17 only. See include/smallthingz/LICENSE-myted.
 
 The two menu approaches can be included together. Call `refreshTooltipPalette`

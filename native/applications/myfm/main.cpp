@@ -15,6 +15,7 @@
 #include "chrome_metrics.hpp"
 using smallthingz::chromeNormal;
 #include "system_palette.hpp"
+#include "../../../qt/include/smallthingz/icon_theme.hpp"
 #include "open_with.hpp"
 #include "local_launch.hpp"
 #include "local_launch_fixture.hpp"
@@ -110,21 +111,6 @@ static QIcon mimeIcon(const QMimeType&type){
 static QString kdeIconConfigPath(){
  return QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)).filePath("kdeglobals");
 }
-static QString configuredIconTheme(const QStringList&roots){
- // GTK-backed Qt platforms may return a perfectly valid, but different,
- // system icon theme. An explicit KDE Icons.Theme is the user's Qt/KDE
- // choice. Prefer it locally only if its theme index actually exists.
- const auto locations=QStandardPaths::standardLocations(QStandardPaths::GenericConfigLocation);
- for(const auto&location:locations){
-  QSettings kde(QDir(location).filePath("kdeglobals"),QSettings::IniFormat);
-  const auto name=kde.value("Icons/Theme").toString().trimmed();
-  if(name.isEmpty())continue;
-  if(name=="."||name==".."||name.contains('/')||name.contains('\\'))return {};
-  for(const auto&root:roots)if(QFileInfo(QDir(root).filePath(name+"/index.theme")).isFile())return name;
-  return {}; // Invalid explicit choice: use Qt's native fallback.
- }
- return {};
-}
 // Qt's tooltip class can retain its platform fallback (often light
 // yellow) independently of QApplication's live Window/Text roles. Scope
 // the correction to tooltips, including native widget help events and
@@ -151,15 +137,8 @@ static void applySystemTheme(){
  if(!roots.contains("/usr/share/icons"))roots<<"/usr/share/icons";
  if(roots!=QIcon::themeSearchPaths())QIcon::setThemeSearchPaths(roots);
  static bool configuredOverride=false;
- auto configured=configuredIconTheme(roots);
- // A stale Breeze variant after a configured palette transition would
- // otherwise render white symbolic icons on a light surface (or reverse).
- // Preserve other explicit custom icon themes.
- if(systemPalette&&(configured=="breeze"||configured=="breeze-dark")){
-  const auto p=qApp->palette();
-  const auto contrasting=p.color(QPalette::Window).lightness()<p.color(QPalette::WindowText).lightness()?QStringLiteral("breeze-dark"):QStringLiteral("breeze");
-  for(const auto&root:roots)if(QFileInfo(QDir(root).filePath(contrasting+"/index.theme")).isFile()){configured=contrasting;break;}
- }
+ auto configured=smallthingz::configuredIconTheme(roots);
+ if(systemPalette)configured=smallthingz::matchingIconTheme(configured,roots,qApp->palette());
  if(!configured.isEmpty()){
   if(QIcon::themeName()!=configured)QIcon::setThemeName(configured);
   configuredOverride=true;
