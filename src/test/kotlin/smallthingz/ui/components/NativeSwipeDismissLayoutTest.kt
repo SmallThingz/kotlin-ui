@@ -23,7 +23,13 @@ class NativeSwipeDismissLayoutTest {
     @Test fun actualChildTapAndSwipeAreMutuallyExclusiveAndOneShot() = fixture { view, action ->
         var dismiss = 0
         var undo = 0
-        action.setOnClickListener { view.runNoticeAction { undo++ } }
+        action.setOnClickListener {
+            view.runNoticeAction {
+                undo++
+                assertFalse(view.runNoticeAction { undo++ }) // no nested double action
+                assertFalse(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, null))
+            }
+        }
         view.bindDismissal(1) { dismiss++ }
         val tap = SystemClock.uptimeMillis()
         send(view, tap, 0, MotionEvent.ACTION_DOWN, 20f)
@@ -32,7 +38,9 @@ class NativeSwipeDismissLayoutTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertEquals(1, undo)
         assertEquals(0, dismiss)
-        assertFalse(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, null))
+        // This fixture owner declined to remove the notice. Its dismiss
+        // action must still remain available instead of a dead visible toast.
+        assertTrue(view.createAccessibilityNodeInfo().actionList.any { it.id == AccessibilityNodeInfo.ACTION_DISMISS })
 
         view.bindDismissal(2) { dismiss++ }
         val drag = SystemClock.uptimeMillis()
@@ -74,6 +82,40 @@ class NativeSwipeDismissLayoutTest {
         assertTrue(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, null))
         assertFalse(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, null))
         assertEquals(1, second)
+    }
+
+    @Test fun replacingNoticeCancelsHeldKeyboardAndPostedChildClick() = fixture { view, original ->
+        // Exercise nested Android dispatch, not an invoked synthetic Undo.
+        view.removeView(original)
+        val content = FrameLayout(view.context)
+        view.addView(content, FrameLayout.LayoutParams(300, 80))
+        content.addView(original, FrameLayout.LayoutParams(300, 80))
+        view.measure(exact(300), exact(80))
+        view.layout(0, 0, 300, 80)
+        original.isFocusableInTouchMode = true
+        assertTrue(original.requestFocus())
+        var old = 0
+        var replacement = 0
+        original.setOnClickListener { old++ }
+        view.bindDismissal(1) { old++ }
+        assertTrue(view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)))
+        assertTrue(original.isPressed)
+        view.bindDismissal(2) { replacement++ }
+        original.setOnClickListener { replacement++ }
+        view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(0, old + replacement)
+
+        val tap = SystemClock.uptimeMillis()
+        send(view, tap, 0, MotionEvent.ACTION_DOWN, 20f)
+        send(view, tap, 10, MotionEvent.ACTION_UP, 20f)
+        assertEquals(0, old + replacement) // click queued, not yet dispatched
+        view.bindDismissal(3) { replacement++ }
+        original.setOnClickListener { replacement++ }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(0, old + replacement)
+        assertTrue(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, null))
+        assertEquals(1, replacement)
     }
 
     @Test fun passiveNoticeEscapeHasNoVisibleDismissButtonAndDoesNotReuseOldKey() = fixture { view, _ ->

@@ -1,6 +1,7 @@
 package smallthingz.ui.components
 
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -8,26 +9,9 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
-import kotlin.math.abs
-
-/** The horizontal axis owns a gesture only after slop; vertical movement and
- * long presses are never reclassified into a dismissal later in that press. */
-internal enum class NativeNoticeSwipePhase {
-    Idle, Pending, Dragging, Rejected;
-    fun move(dx: Float, dy: Float, slop: Float, beforeLongPress: Boolean): NativeNoticeSwipePhase {
-        if (this != Pending) return this
-        if (!beforeLongPress || (abs(dy) > slop && abs(dy) >= abs(dx))) return Rejected
-        return if (abs(dx) > slop && abs(dx) > abs(dy) * 1.25f) Dragging else this
-    }
-    fun dismiss(dx: Float, dy: Float, vx: Float, vy: Float,
-                distance: Float, slop: Float, fling: Float): Boolean =
-        this == Dragging && abs(dx) > abs(dy) * 1.25f &&
-            (abs(dx) >= distance ||
-                (abs(dx) >= slop * 2f && abs(vx) >= fling && abs(vx) > abs(vy) &&
-                    ((vx > 0f) == (dx > 0f))))
-}
 
 /** A retained, gesture-dismissible transient notice. The owner supplies a
  * notice identity and removes/hides it on dismissal. No expiry, background
@@ -54,6 +38,7 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
     private var bound = false
     private var key: Any? = null
     private var consumed = false
+    private var actionInFlight = false
     private var revision = 0L
     private var dismissAction: (() -> Unit)? = null
     final override val acceptsNativeInput get() = !consumed
@@ -70,39 +55,46 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
             bound = true
             this.key = key
             consumed = false
+            actionInFlight = false
             revision++
         }
         // Publish the new binding before invoking any child cancellation.
         // A nested rebind must never be overwritten by this older callback.
+        if (disabled && !replaced) revision++
         dismissAction = onDismiss.takeUnless { consumed }
-        if (replaced || disabled) abortTouch()
+        if (replaced || disabled) retireInput()
         updateDismissAccessibility()
     }
 
-    /** Mutually exclude an admitted owner action and a swipe on this notice.
-     * Legacy unbound views retain their existing owner-side action semantics. */
+    /** The owner can decline Undo without removing the notice (e.g. a
+     * busy browser). Fence reentry while it is running, but do not consume
+     * a failed owner action or lose the user's remaining dismiss option. */
     fun runNoticeAction(action: () -> Unit): Boolean {
         if (!presentAndAdmitted()) return false
-        if (bound) {
-            consumed = true
-            dismissAction = null
-            val accepted = ++revision
-            abortTouch()
-            updateDismissAccessibility()
-            if (revision != accepted) return false
+        val accepted = revision
+        actionInFlight = true
+        try { action() } finally {
+            if (revision == accepted) actionInFlight = false
         }
-        action()
         return true
     }
 
     private fun presentAndAdmitted(): Boolean =
         isEnabled && isShown && isAttachedToWindow && hasWindowFocus() && acceptsNativeInput() &&
-            !consumed
+            !consumed && !actionInFlight
 
     private fun canSwipe() = dismissAction != null && presentAndAdmitted()
     private fun dismiss(): Boolean {
         val action = dismissAction ?: return false
-        return runNoticeAction(action)
+        if (!presentAndAdmitted()) return false
+        consumed = true
+        dismissAction = null
+        val accepted = ++revision
+        retireInput()
+        updateDismissAccessibility()
+        if (revision != accepted) return false
+        action()
+        return true
     }
 
     private fun updateDismissAccessibility() {
@@ -175,6 +167,31 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
         cancelChild(event)
     }
 
+    private fun retireInput() {
+        val owner = revision
+        abortTouch()
+        if (owner != revision) return
+        // A pointer UP may already have posted performClick; a focused
+        // native button may own a keyboard press independent of the touch
+        // stream. Android's cancelPendingInputEvents dispatch traverses each
+        // attached child's subtree, including NativeMaterialButtonView's
+        // input.cancel() override. Clear plain View pressed state too.
+        fun clearPressed(view: View) {
+            view.isPressed = false
+            if (view is ViewGroup) for (i in 0 until view.childCount) {
+                if (owner != revision) return
+                view.getChildAt(i)?.let(::clearPressed)
+            }
+        }
+        for (i in 0 until childCount) {
+            if (owner != revision) return
+            val child = getChildAt(i) ?: continue
+            child.cancelPendingInputEvents()
+            if (owner != revision) return
+            clearPressed(child)
+        }
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
@@ -206,7 +223,9 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
         val dx = event.x - downX
         val dy = event.y - downY
         if (action == MotionEvent.ACTION_MOVE && phase == NativeNoticeSwipePhase.Pending) {
-            phase = phase.move(dx, dy, slop, event.eventTime - downTime < ViewConfiguration.getLongPressTimeout())
+            val deepPress = Build.VERSION.SDK_INT >= 29 && event.classification == MotionEvent.CLASSIFICATION_DEEP_PRESS
+            phase = phase.move(dx, dy, slop,
+                !deepPress && event.eventTime - downTime < ViewConfiguration.getLongPressTimeout())
             if (phase == NativeNoticeSwipePhase.Dragging) {
                 // The child (including Undo) receives one CANCEL and never
                 // the swipe's UP, even if it requested no interception.
@@ -252,14 +271,14 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
     }
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) abortTouch()
+        if (!hasWindowFocus) retireInput()
     }
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility != VISIBLE) abortTouch()
+        if (visibility != VISIBLE) retireInput()
     }
     override fun onDetachedFromWindow() {
-        abortTouch()
+        retireInput()
         super.onDetachedFromWindow()
     }
 }
