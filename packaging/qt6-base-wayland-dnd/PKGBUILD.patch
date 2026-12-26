@@ -1,0 +1,37 @@
+--- a/PKGBUILD
++++ b/PKGBUILD
+@@ -1,3 +1,4 @@
++# Local unsigned test rebuild of the Arch Linux 6.12.1-2 recipe.
+ # Maintainer: Antonio Rojas <arojas@archlinux.org>
+ # Maintainer: Felix Yan <felixonmars@archlinux.org>
+ # Contributor: Andrea Scarpino <andrea@archlinux.org>
+@@ -7,7 +8,7 @@
+          qt6-xcb-private-headers)
+ _pkgver=6.12.1
+ pkgver=${_pkgver/-/}
+-pkgrel=2
++pkgrel=2.1
+ arch=(x86_64)
+ url='https://www.qt.io'
+ license=(
+@@ -98,16 +99,19 @@
+   git+https://code.qt.io/qt/$_pkgfn#tag=v$_pkgver
+   qt6-base-cflags.patch
+   qt6-base-nostrip.patch
++  rebased.patch
+ )
+ sha256sums=('57fc6f9184ada8a5b635f5c7d6bd481dcb302b20fc2f60629f75ef66c9b0e7fc'
+             '5411edbe215c24b30448fac69bd0ba7c882f545e8cf05027b2b6e2227abc5e78'
+-            '4b93f6a79039e676a56f9d6990a324a64a36f143916065973ded89adc621e094')
++            '4b93f6a79039e676a56f9d6990a324a64a36f143916065973ded89adc621e094'
++            '02f157375bf5ef337034a84bdf884d2402c27346d11ea98499ee152f87187c10')
+ 
+ prepare() {
+   patch -d $_pkgfn -p1 < qt6-base-cflags.patch # Use system CFLAGS
+   patch -d $_pkgfn -p1 < qt6-base-nostrip.patch # Don't strip binaries with qmake
+ 
+   git -C $_pkgfn cherry-pick -n 11155d6187f823c091e67d388bf049401069aef0 # Fix qwidgetlinecontrol regression
++  git -C $_pkgfn apply ../rebased.patch
+ }
+ 
+ build() {

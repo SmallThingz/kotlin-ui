@@ -1,0 +1,163 @@
+--- a/src/plugins/platforms/wayland/qwaylanddataoffer.cpp
++++ b/src/plugins/platforms/wayland/qwaylanddataoffer.cpp
+@@ -215,6 +215,9 @@
+     }
+ 
+ #if QT_CONFIG(xdg_desktop_portal_file_transfer)
++    // Keep the actual directly offered URL format. A failed portal
++    // transfer must not read the transfer key a second time as URI data.
++    const QString directMime = mime;
+     const bool retrieveFilesFromPortal = mimeType == uriList() && m_types.contains(QXdgDesktopPortalFileTransfer::fileTransferMimeType());
+     if (retrieveFilesFromPortal) {
+         mime = QXdgDesktopPortalFileTransfer::fileTransferMimeType();
+@@ -226,8 +229,10 @@
+     content = convertData(mimeType, mime, content);
+ 
+ #if QT_CONFIG(xdg_desktop_portal_file_transfer)
+-    if (retrieveFilesFromPortal && !content.isEmpty()) {
+-        const auto paths = QXdgDesktopPortalFileTransfer::retrieveFiles(QString::fromUtf8(content));
++    if (retrieveFilesFromPortal) {
++        const auto paths = content.isEmpty()
++                ? QList<QString>{}
++                : QXdgDesktopPortalFileTransfer::retrieveFiles(QString::fromUtf8(content));
+         if (!paths.empty()) {
+             content.clear();
+             for (const auto &path : paths) {
+@@ -236,7 +241,10 @@
+             }
+         } else {
+             qCInfo(lcQpaWayland) << "Failed retrieving files, falling back to uris";
+-            content = readData(mime).value_or(QByteArray());
++            // Only the original advertised MIME is requested. No file
++            // access is granted here; a sandbox still enforces access.
++            content = readData(directMime).value_or(QByteArray());
++            content = convertData(mimeType, directMime, content);
+         }
+     }
+ #endif
+--- a/src/gui/platform/unix/qxdgdesktopportalfiletransfer.cpp
++++ b/src/gui/platform/unix/qxdgdesktopportalfiletransfer.cpp
+@@ -4,6 +4,7 @@
+ #include "qxdgdesktopportalfiletransfer_p.h"
+ 
+ #include <QtCore/QFile>
++#include <QtCore/QDeadlineTimer>
+ #include <QtCore/QMap>
+ #include <QtCore/QUrl>
+ #include <QtCore/QVariant>
+@@ -28,7 +29,19 @@
+ constexpr auto portalService = "org.freedesktop.portal.Documents"_L1;
+ constexpr auto portalPath = "/org/freedesktop/portal/documents"_L1;
+ constexpr auto fileTransferInterface = "org.freedesktop.portal.FileTransfer"_L1;
+-constexpr int portalWaitTimeMs = 10;
++// The Wayland recipient waits one second for source data. Use a
++// shared finite export budget, not an independent long wait per chunk.
++// These deadline checks bound synchronous portal calls, not a stalled
++// kernel file lookup or arbitrary scheduler delay.
++constexpr qint64 portalExportBudgetMs = 750;
++constexpr int portalCallWaitMs = 250;
++static int remainingPortalTimeout(const QDeadlineTimer &deadline)
++{
++    const qint64 remaining = deadline.remainingTime();
++    if (remaining <= 0)
++        return 0;
++    return remaining > portalCallWaitMs ? portalCallWaitMs : int(remaining);
++}
+ 
+ QLatin1StringView fileTransferMimeType()
+ {
+@@ -37,45 +50,82 @@
+ 
+ QString exportFiles(const QList<QUrl> &urls)
+ {
++    if (urls.empty())
++        return QString();
++
++    // A transfer represents the entire offered local selection. Obtain
++    // every descriptor first rather than silently offering a subset.
++    QDeadlineTimer deadline(portalExportBudgetMs, Qt::PreciseTimer);
++    QList<QDBusUnixFileDescriptor> fds;
++    fds.reserve(urls.size());
++    for (const auto &url : urls) {
++        if (deadline.hasExpired() || !url.isLocalFile())
++            return QString();
++        const int fd = qt_safe_open(QFile::encodeName(url.toLocalFile()), O_PATH);
++        if (fd < 0) {
++            qCInfo(lcQpaPortalFileTransfer) << "failed to open" << url;
++            return QString();
++        }
++        fds.emplaceBack().giveFileDescriptor(fd);
++    }
++
++    const auto bus = QDBusConnection::sessionBus();
+     auto startMessage = QDBusMessage::createMethodCall(portalService, portalPath,
+                                                        fileTransferInterface, "StartTransfer"_L1);
+     const QVariantMap options{ { "writable"_L1, true }, { "autostop"_L1, true } };
+     startMessage.setArguments({ options });
+-    const QDBusReply<QString> key = QDBusConnection::sessionBus().call(startMessage);
+-    if (!key.isValid()) {
++    const int startTimeout = remainingPortalTimeout(deadline);
++    if (startTimeout == 0)
++        return QString();
++    const QDBusReply<QString> key = bus.call(startMessage, QDBus::Block, startTimeout);
++    if (!key.isValid() || key.value().isEmpty()) {
+         qCWarning(lcQpaPortalFileTransfer) << "failed to start transfer" << key.error();
+         return QString();
+     }
+-    QList<QDBusUnixFileDescriptor> fds;
+-    for (const auto &url : urls) {
+-        if (int fd = qt_safe_open(QFile::encodeName(url.toLocalFile()), O_PATH); fd >= 0)
+-            fds.emplaceBack().giveFileDescriptor(fd);
+-        else
+-            qCInfo(lcQpaPortalFileTransfer) << "failed to open" << url;
+-    }
++    const auto stopIncompleteTransfer = [&] {
++        auto stopMessage = QDBusMessage::createMethodCall(portalService, portalPath,
++                fileTransferInterface, "StopTransfer"_L1);
++        stopMessage.setArguments({key.value()});
++        if (!bus.send(stopMessage))
++            qCWarning(lcQpaPortalFileTransfer) << "failed to stop incomplete transfer";
++    };
+     auto nextChunk = [&fds](auto lastEnd) {
+         constexpr qsizetype chunkSize = 16;
+         const auto remaining = fds.cend() - lastEnd;
+         return std::pair{lastEnd, std::next(lastEnd, std::min(remaining, chunkSize))};
+     };
+     for (auto chunk = nextChunk(fds.cbegin()); chunk.first != fds.cend(); chunk = nextChunk(chunk.second)) {
++        const int timeout = remainingPortalTimeout(deadline);
++        if (timeout == 0) {
++            stopIncompleteTransfer();
++            return QString();
++        }
+         auto addFilesMessage = QDBusMessage::createMethodCall(portalService, portalPath, fileTransferInterface, "AddFiles"_L1);
+         addFilesMessage.setArguments({key.value(), QVariant::fromValue(QList<QDBusUnixFileDescriptor>{chunk.first, chunk.second}), QVariantMap{}});
+-        const QDBusReply<void> addFilesResult = QDBusConnection::sessionBus().call(addFilesMessage, QDBus::Block, portalWaitTimeMs);
++        const QDBusReply<void> addFilesResult = bus.call(addFilesMessage, QDBus::Block, timeout);
+         if (!addFilesResult.isValid()) {
+             qCWarning(lcQpaPortalFileTransfer) << "failed to add files" << addFilesResult.error();
+-            break;
++            // The key may already contain an earlier successful chunk.
++            // Do not publish that incomplete transfer to a receiver.
++            stopIncompleteTransfer();
++            return QString();
+         }
++    }
++    if (deadline.hasExpired()) {
++        stopIncompleteTransfer();
++        return QString();
+     }
+     return key.value();
+ }
+ 
+ QList<QString> retrieveFiles(const QString &key)
+ {
++    if (key.isEmpty())
++        return {};
+     qCDebug(lcQpaPortalFileTransfer) << "retrieving files for" << key;
+     auto message = QDBusMessage::createMethodCall(portalService, portalPath, fileTransferInterface,  "RetrieveFiles"_L1);
+     message.setArguments({key, QVariantMap()});
+-    const QDBusReply<QStringList> reply = QDBusConnection::sessionBus().call(message, QDBus::Block, portalWaitTimeMs);
++    const QDBusReply<QStringList> reply = QDBusConnection::sessionBus().call(message, QDBus::Block, portalCallWaitMs);
+     if (!reply.isValid()) {
+         qCDebug(lcQpaPortalFileTransfer) << "error retrieving files" << reply.error();
+         return {};
