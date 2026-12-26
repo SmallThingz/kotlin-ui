@@ -5,6 +5,7 @@ import smallthingz.ui.email.NativeSearchView
 import smallthingz.ui.email.NativeMessageItemView
 import smallthingz.ui.email.MailAccountCounts
 import smallthingz.ui.email.MessageListProjection
+import smallthingz.ui.email.PassiveNoticeOwnership
 import smallthingz.ui.R as MailUi
 import android.content.Intent
 import android.content.res.Configuration
@@ -29,6 +30,7 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,6 +44,7 @@ import smallthingz.ui.components.NativeFloatingActionRecipe
 import smallthingz.ui.components.NativeIndeterminateLinearProgress
 import smallthingz.ui.components.NativeMaterialButtonView
 import smallthingz.ui.components.NativeText
+import smallthingz.ui.components.NativeSwipeDismissLayout
 import smallthingz.ui.components.NativeTextRole
 import smallthingz.ui.components.NativeTextField
 import smallthingz.ui.components.NativeTextFieldStyle
@@ -254,20 +257,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private var feedback: kotlinx.coroutines.Job? = null
+    private val feedback = PassiveNoticeOwnership()
     internal fun notice(text: String) {
-        feedback?.cancel()
-        feedback = lifecycleScope.launch {
+        val key = Any()
+        // Register ownership before a coroutine can create its overlay. A
+        // stale swipe/timeout cannot cancel or remove the replacement.
+        val job = lifecycleScope.launch(start = CoroutineStart.LAZY) {
             val label = NativeText(this@MainActivity, palette.pageControls, role = NativeTextRole.ON_ACCENT).apply {
                 background = NativeForeground.foregroundDrawable(palette.primary, palette.pageControls)
                 setPadding(dp(18), dp(12), dp(18), dp(12))
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                 alpha = 0f
             }
-            content.addView(label, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-                bottomMargin = if (compose.isVisible) dp(88) else 0
-            })
+            val host = NativeSwipeDismissLayout(this@MainActivity).apply {
+                addView(label, FrameLayout.LayoutParams(-1, -2))
+                // Passive notification: no Undo action or explicit close button.
+                bindDismissal(key) { feedback.dismiss(key) }
+            }
             try {
+                content.addView(host, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                    bottomMargin = if (compose.isVisible) dp(88) else 0
+                })
                 label.text = text
                 label.animate().alpha(1f).setDuration(150).start()
                 val timeout = if (android.os.Build.VERSION.SDK_INT >= 29)
@@ -277,8 +287,15 @@ class MainActivity : AppCompatActivity() {
                 kotlinx.coroutines.delay(timeout.toLong())
                 label.animate().alpha(0f).setDuration(150).start()
                 kotlinx.coroutines.delay(150)
-            } finally { content.removeView(label) }
+            } finally {
+                host.bindDismissal(null, null)
+                label.animate().cancel()
+                content.removeView(host)
+                feedback.finish(key)
+            }
         }
+        feedback.replace(key) { job.cancel() }
+        job.start()
     }
 
     private suspend fun handle(event: JSONObject) {
