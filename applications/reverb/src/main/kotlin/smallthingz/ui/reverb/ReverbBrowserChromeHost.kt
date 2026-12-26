@@ -90,6 +90,10 @@ class ReverbBrowserChromeUndoNotice(context: Context, theme: ReverbTheme, messag
             addRow(row, NativeGroupLayout.LayoutParams(-1, -2))
         }, FrameLayout.LayoutParams(-1, -2))
         addView(swipe, LayoutParams(-1, -2))
+        // A moved notice must not commit a drag started at its previous position.
+        addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (l != oldL || t != oldT || r != oldR || b != oldB) swipe.cancelPendingInputEvents()
+        }
     }
     private fun undo() {
         if (!panelClosed && button.browserPanelAdmitsInput() && !panelClosed)
@@ -105,6 +109,9 @@ class ReverbBrowserChromeUndoNotice(context: Context, theme: ReverbTheme, messag
         val placement = layoutParams as? FrameLayout.LayoutParams ?: return
         val bottom = dp(12) + bottomObstructionPx.coerceAtLeast(0)
         if (placement.bottomMargin != bottom) {
+            // Fence old input immediately, even before the requested layout
+            // is delivered by Android. A repeated unchanged inset is inert.
+            swipe.cancelPendingInputEvents()
             placement.bottomMargin = bottom
             layoutParams = placement
         }
