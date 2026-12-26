@@ -1,5 +1,86 @@
 # Developer workflow
 
+For post-build checks over retained native traces, use the [offline replay](../tests/session/README.md). It needs no build or display.
+
+## Reviewed CI and local runs
+
+Use Python 3.11+, Git and Linux. Run from a clean, fully available checkout.
+Keep the runner and policy trusted and independent of proposed changes.
+Use a private store and trusted, credential-free toolchain with stable inputs.
+Never run an unreviewed fork's runner or Gradle configuration on a host.
+
+Try a full synthetic run from a checkout containing the examples. This
+self-pinned policy is for the demonstration only. It allows no Git changes.
+The explicit `--hello` option runs only the byte-pinned Python example
+locally. It cannot run custom commands or fixtures.
+
+```sh
+store=$(mktemp -d)
+plan=scripts/examples/hello.json
+python3 -B - "$plan" > "$store/policy.json" <<'PY'
+import hashlib, json, pathlib, subprocess, sys
+def rev(ref):
+    return subprocess.check_output(['git', 'rev-parse', ref]).decode().strip()
+data = pathlib.Path(sys.argv[1]).read_bytes()
+print(json.dumps(dict(base=rev('HEAD'), commit=rev('HEAD'), tree=rev('HEAD^{tree}'),
+    allowed=[], full=True, guard=True, disk=1048576, memory=67108864, seconds=20,
+    environment='demo-v1', plan=dict(size=len(data),sha256=hashlib.sha256(data).hexdigest()))))
+PY
+python3 -B scripts/qualify.py "$plan" "$store" --policy "$store/policy.json" --hello
+python3 -B scripts/qualify.py "$plan" "$store" --policy "$store/policy.json" --hello
+```
+
+For CI, supply independently approved full base and candidate commit IDs,
+candidate tree, exactly changed paths (both names on rename), plan byte
+size and SHA-256, toolchain identity in environment, positive free bytes
+for disk and memory, timeout per command, and the upstream guard result.
+Use full=false only against a previously qualified base with unchanged
+external inputs and environment. Otherwise use full=true. Keep external
+plans and controls immutable. Use a new environment ID on tool changes.
+
+```sh
+python3 -B scripts/qualify.py "$plan" "$store" --policy "$policy" --preview &&
+python3 -B scripts/qualify.py "$plan" "$store" --policy "$policy"
+```
+
+See [example plans](examples/README.md). A tracked plan, runner, staged path
+or input change selects the pair. The commands share one work tree, target
+and private home. Each gets an empty out directory. A failure stops the pair.
+Declare every output file. Only a complete passing pair can be reused after
+rechecking inputs, raw log and artifact hashes. Follow origin on reuse.
+Inspect status and exit code together. Skipped and planned never certify
+a build. Keep the store intact. No automatic cleanup runs.
+
+To reuse a producer output across plans, declare its approved size and
+SHA-256 under the consumer plan's inputs (for example, the key app).
+In the consumer policy add the following field, using the full key from
+the passing producer receipt in this same store.
+
+```json
+"consumers": {"app": {"key": "<64 lowercase hex digits>", "artifact": "release/hello.pyz"}}
+```
+
+The consumer reads inputs/app. The first valid receipt in sorted path
+order supplies the bytes. Both stages, every output and the raw log must
+still verify. The receipt records the producer path. A missing or changed
+producer fails closed without rebuilding or reading a checkout substitute.
+Use full=true when a producer reference changes independently of Git.
+
+Native commands require Bubblewrap with working namespaces. No host fallback.
+Add identical ordered mounts to the plan and independent policy for typed
+read-only fixtures under /work/fixtures. Source paths refer to hashed inputs.
+For package metadata put the previous metadata and exact transition in
+policy and candidate metadata in plan. See [guard formats](qualify_guard.md).
+Use the same private filesystem for store and build space. Minima are
+sampled before staging and each command. They are not quotas.
+
+The Kotlin plan uses the trusted offline host runner directly. Set
+GRADLE_USER_HOME to a private absolute directory on the same filesystem
+and warm it first. Host status and XML paths appear in raw.log. Gradle
+manages its own incremental outputs. No product release runs in that mode.
+
+## Host setup and pin review
+
 Use a trusted, clean Linux checkout and a private, credential-free Gradle
 home on the same filesystem. Review the exact commit and tree independently.
 The host runner checks the index tree and working input bytes and records

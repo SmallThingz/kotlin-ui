@@ -1,0 +1,37 @@
+{
+  "mounts": [
+    {"source": "mywm/src/ui/shared.rs", "target": "/shared.rs", "type": "file", "mode": "ro"}
+  ],
+  "focused": {
+    "paths": [
+      "scripts/export_desktop.py",
+      "src/main/kotlin/smallthingz/ui/components/NativeScreenSpacing.kt",
+      "src/main/kotlin/smallthingz/ui/icons/MaterialRoundedPaths.kt",
+      "LICENSE.txt"
+    ],
+    "argv": [
+      "sh",
+      "-ec",
+      "python3 -I src/scripts/export_desktop.py rust > target/shared.rs && cmp target/shared.rs fixtures/shared.rs && sha256sum target/shared.rs > out/shared.sha256"
+    ],
+    "outputs": [
+      "shared.sha256"
+    ]
+  },
+  "release": {
+    "paths": [
+      "scripts/export_desktop.py",
+      "src/main/kotlin/smallthingz/ui/components/NativeScreenSpacing.kt",
+      "src/main/kotlin/smallthingz/ui/icons/MaterialRoundedPaths.kt",
+      "LICENSE.txt"
+    ],
+    "argv": [
+      "sh",
+      "-ec",
+      "tar -cf out/mywm-binding.tar -C target shared.rs -C ../src LICENSE.txt"
+    ],
+    "outputs": [
+      "mywm-binding.tar"
+    ]
+  }
+}

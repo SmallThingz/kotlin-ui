@@ -1,0 +1,10 @@
+{
+  "replay": true,
+  "guard": true,
+  "disk": 1048576,
+  "memory": 268435456,
+  "receipt": "7bd9bb4d3e695dd49a68e0e05293819da705f67e07053a9378d433c76694d68d",
+  "spec": "c200b6f0c907359b930ce97db692e485039a98347d8b80e8eaad1162d64bfb61",
+  "verifier": "12a6453cda686a19f8ddd5b79f139609724ea78e12fd4ded66c88be49fc90bbb",
+  "wire": "c6c5bd1f94d4a7599aa87ecd920f3bdcdd2ef411030cd0f7d2a24c0007d2720a"
+}

@@ -1,0 +1,86 @@
+{
+  "focused": {
+    "paths": [
+      "qt/CMakeLists.txt",
+      "qt/applications/myvid/CMakeLists.txt",
+      "qt/applications/myvid/chrome_tests.cpp",
+      "qt/applications/myvid/include/smallthingz/myvid/frost_chrome.hpp",
+      "qt/applications/myvid/include/smallthingz/myvid/subtitle_label.hpp",
+      "qt/applications/myvid/include/smallthingz/myvid/transport_controls.hpp",
+      "qt/chrome_tests.cpp",
+      "qt/controls.cpp",
+      "qt/include/smallthingz/chrome.hpp",
+      "qt/include/smallthingz/chrome_metrics.hpp",
+      "qt/include/smallthingz/desktop_theme.hpp",
+      "qt/include/smallthingz/mail.hpp",
+      "qt/include/smallthingz/overview.hpp",
+      "qt/include/smallthingz/scroll_style.hpp",
+      "qt/include/smallthingz/sharp_style.hpp",
+      "qt/include/smallthingz/surface_color.hpp",
+      "qt/include/smallthingz/surface_palette.hpp",
+      "qt/include/smallthingz/system_palette.hpp",
+      "qt/include/smallthingz/thin_scroll_style.hpp",
+      "qt/include/smallthingz/tooltip.hpp",
+      "qt/include/smallthingz/widgets.hpp",
+      "qt/mail.cpp",
+      "qt/mail_example.cpp",
+      "qt/mail_tests.cpp",
+      "qt/mail_widths.hpp",
+      "qt/mail_widths_tests.cpp",
+      "qt/showcase.cpp",
+      "qt/surfaces.cpp",
+      "qt/tests.cpp",
+      "qt/tests_theme_scroll.cpp"
+    ],
+    "argv": [
+      "sh",
+      "-ec",
+      "cmake -S src/qt -B target/qt -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON && cmake --build target/qt --target mail_tests --parallel 2 && QT_QPA_PLATFORM=offscreen target/qt/mail_tests && cp target/qt/mail_tests out/mail_tests"
+    ],
+    "outputs": [
+      "mail_tests"
+    ]
+  },
+  "release": {
+    "paths": [
+      "qt/CMakeLists.txt",
+      "qt/applications/myvid/CMakeLists.txt",
+      "qt/applications/myvid/chrome_tests.cpp",
+      "qt/applications/myvid/include/smallthingz/myvid/frost_chrome.hpp",
+      "qt/applications/myvid/include/smallthingz/myvid/subtitle_label.hpp",
+      "qt/applications/myvid/include/smallthingz/myvid/transport_controls.hpp",
+      "qt/chrome_tests.cpp",
+      "qt/controls.cpp",
+      "qt/include/smallthingz/chrome.hpp",
+      "qt/include/smallthingz/chrome_metrics.hpp",
+      "qt/include/smallthingz/desktop_theme.hpp",
+      "qt/include/smallthingz/mail.hpp",
+      "qt/include/smallthingz/overview.hpp",
+      "qt/include/smallthingz/scroll_style.hpp",
+      "qt/include/smallthingz/sharp_style.hpp",
+      "qt/include/smallthingz/surface_color.hpp",
+      "qt/include/smallthingz/surface_palette.hpp",
+      "qt/include/smallthingz/system_palette.hpp",
+      "qt/include/smallthingz/thin_scroll_style.hpp",
+      "qt/include/smallthingz/tooltip.hpp",
+      "qt/include/smallthingz/widgets.hpp",
+      "qt/mail.cpp",
+      "qt/mail_example.cpp",
+      "qt/mail_tests.cpp",
+      "qt/mail_widths.hpp",
+      "qt/mail_widths_tests.cpp",
+      "qt/showcase.cpp",
+      "qt/surfaces.cpp",
+      "qt/tests.cpp",
+      "qt/tests_theme_scroll.cpp"
+    ],
+    "argv": [
+      "sh",
+      "-ec",
+      "cmake --build target/qt --target showcase --parallel 2 && cp target/qt/showcase out/showcase"
+    ],
+    "outputs": [
+      "showcase"
+    ]
+  }
+}

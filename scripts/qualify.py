@@ -70,7 +70,7 @@ def resources(root):
 def source(plan, work):
     def git(*args):
         return subprocess.check_output(['/usr/bin/git', '--no-replace-objects', *args],
-                                       env={'PATH': '/usr/bin', 'GIT_CONFIG_NOSYSTEM': '1'},
+                                       env={'PATH': '/usr/bin', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_NO_LAZY_FETCH': '1'},
                                        timeout=30)
     for ref, field in [('HEAD', 'commit'), ('HEAD^{tree}', 'tree')]:
         require(git('rev-parse', ref).decode().strip() == plan[field], field)
@@ -146,7 +146,16 @@ def execute(cmd, env, work, log, seconds, result):
 
 
 def run(args, root, attempt, log, result):
+    if args.evidence is not None:
+        from replay import replay
+        return replay(args, root, attempt, log, result)
+    if args.policy:
+        from workflow import workflow
+        return workflow(args, root, attempt, log, result)
+    require(not args.preview and not args.hello, 'workflow policy required')
     plan = json.loads(args.plan.read_bytes())
+    require(not set(plan).intersection({'mounts', 'focused', 'release', 'host', 'metadata'}),
+            'workflow policy required')
     require(plan['guard'] is True, 'guard')
     key = hashlib.sha256(json.dumps([plan, args.trusted_local, fingerprint(Path(__file__))],
                                     sort_keys=True).encode()).hexdigest()
@@ -205,6 +214,10 @@ def main():
     parser.add_argument('plan', type=Path)
     parser.add_argument('store', type=Path)
     parser.add_argument('--trusted-local', action='store_true')
+    parser.add_argument('--policy', type=Path)
+    parser.add_argument('--evidence', type=Path, help='offline native assertions over a pinned origin')
+    parser.add_argument('--preview', action='store_true')
+    parser.add_argument('--hello', action='store_true', help='local bundled synthetic example only')
     args = parser.parse_args()
     root = args.store.absolute()
     require(root.resolve() == root, 'unsafe store')

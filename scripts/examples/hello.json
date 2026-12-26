@@ -1,0 +1,12 @@
+{
+  "focused": {
+    "paths": ["scripts/examples/hello.py"],
+    "argv": ["python3", "-I", "src/scripts/examples/hello.py", "focused"],
+    "outputs": ["focused.txt"]
+  },
+  "release": {
+    "paths": ["scripts/examples/hello.py"],
+    "argv": ["python3", "-I", "src/scripts/examples/hello.py", "release"],
+    "outputs": ["hello.pyz"]
+  }
+}

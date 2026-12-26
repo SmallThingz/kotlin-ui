@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "focus": {"source": 30, "target": 30},
+  "resize": {"source": [540,680], "target": [540,680]},
+  "pixel": [810,340,"27a675"],
+  "drag": {"mime":"text/plain","button":272,"action":1},
+  "resources": {
+    "compositor":{"cpu_pct":150,"sampled_peak_rss_kib":196608,"sampled_peak_pss_kib":163840},
+    "source":{"rss_kib":32768},
+    "target":{"rss_kib":32768}
+  }
+}
