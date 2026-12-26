@@ -207,4 +207,40 @@ class MessageListProjectionTest {
         copied.put("selected", 0L)
         assertTrue(MessageListProjection.admitsReaderAction(copied, copied, shared))
     }
+
+    @Test fun exactExplicitRefreshKeepsOnlySelectedVisibleUniqueStableKeys() {
+        val projection = MessageListProjection()
+        val selection = linkedSetOf<Int>()
+        val original = page(row(0,"keep","Match keep"),row(1,"missing","Match missing"),
+            row(2,"filtered","Match filtered"),row(3,"duplicate","Match ambiguous")).put("number", 1)
+        projection.update(original,"Match",labels,selection)
+        selection.addAll(listOf(0,1,2,3))
+        projection.update(original,"Match",labels,selection)
+        val oldBinding=projection.actionBinding(original.getJSONArray("rows").getJSONObject(0))
+        val refreshed = page(row(0,"new","Match new"),row(1,"filtered","Hidden by query"),
+            row(2,"keep","Match keep updated"),row(3,"duplicate","Match one"),row(4,"duplicate","Match two")).put("number",1L)
+        assertTrue(projection.update(refreshed,"Match",labels,selection,refreshOrigin=original))
+        assertEquals(setOf(2),selection)
+        assertEquals("keep",projection.items.single { it.optInt("id")==2 }.getString("key"))
+        assertFalse(projection.admitsAction(oldBinding,refreshed,0))
+    }
+
+    @Test fun refreshSelectionCannotCrossWrongReceiptAccountFolderPageOrNavigation() {
+        val cases=listOf("none","wrong","owner","folder","page","malformed","unified")
+        for (broken in cases) {
+            val projection=MessageListProjection()
+            val selection=linkedSetOf<Int>()
+            val original=page(row(0,"keep","First")).put("number",1)
+            projection.update(original,"",labels,selection)
+            selection.add(0)
+            projection.update(original,"",labels,selection)
+            val next=page(row(0,"keep","Next"),owner=if(broken=="owner")"other" else "one")
+                .put("number",when(broken){"page"->2;"malformed"->"1";else->1})
+            if(broken=="folder")next.getJSONArray("folders").getJSONObject(0).put("key","other")
+            if(broken=="unified")next.put("unified",true)
+            val receipt=when(broken){"none"->null;"wrong"->page(row(0,"keep","First")).put("number",1);else->original}
+            assertTrue(projection.update(next,"",labels,selection,refreshOrigin=receipt))
+            assertTrue("case $broken",selection.isEmpty())
+        }
+    }
 }

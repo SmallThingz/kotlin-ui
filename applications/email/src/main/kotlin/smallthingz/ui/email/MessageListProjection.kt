@@ -70,6 +70,7 @@ class MessageListProjection {
     fun update(
         page: JSONObject, query: String, labels: List<String>, selection: MutableSet<Int>,
         orderKey: Any? = null,
+        refreshOrigin: JSONObject? = null,
         order: (List<JSONObject>) -> List<JSONObject> = { rows ->
             rows.groupBy {
                 it.optInt("accountIndex", -1) to label(it, "thread").ifEmpty { it.optInt("id", -1) }
@@ -83,7 +84,18 @@ class MessageListProjection {
             val samePage = oldPage === page
             val sameWarmScope = oldPage != null && page.optBoolean("warmed") &&
                 scope(oldPage)?.let { it == scope(page) } == true
-            val retain = selection.isNotEmpty() && !page.optBoolean("unified") && (samePage || sameWarmScope)
+            // Only a host-owned exact preceding page receipt permits a
+            // refresh (not arbitrary new JSON) to retain selections.
+            fun pageNumber(raw: Any?): Long? = when (raw) {
+                is Int -> raw.toLong().takeIf { it > 0 }
+                is Long -> raw.takeIf { it > 0 }
+                else -> null
+            }
+            val sameRefreshScope = oldPage != null && oldPage === refreshOrigin &&
+                scope(oldPage)?.let { it == scope(page) } == true &&
+                pageNumber(oldPage.opt("number"))?.let { it == pageNumber(page.opt("number")) } == true
+            val retain = selection.isNotEmpty() && !page.optBoolean("unified") &&
+                (samePage || sameWarmScope || sameRefreshScope)
             val sourceRows = rows(page)
             val oldIdentities = if (retain) uniqueIdentities(if (samePage) sourceRows else rows(oldPage!!))
                 else emptyMap()
