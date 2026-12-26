@@ -12,3 +12,5 @@ HEADERS += "$$PWD/include/smallthingz/sharp_style.hpp" \
            "$$PWD/include/smallthingz/tooltip.hpp" \
            "$$PWD/include/smallthingz/chrome_metrics.hpp"
 HEADERS += "$$PWD/include/smallthingz/scroll_style.hpp"
+SOURCES += "$$PWD/mail.cpp"
+HEADERS += "$$PWD/include/smallthingz/mail.hpp" "$$PWD/mail_widths.hpp"

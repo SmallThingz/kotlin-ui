@@ -69,6 +69,7 @@ import smallthingz.ui.reverb.ReverbTopBarActionContent
 import smallthingz.ui.reverb.ReverbTopBarCenterContent
 import smallthingz.ui.reverb.reverbActionSheetStyle
 import smallthingz.ui.reverb.settings.ReverbSettingsPermissionReviewRow
+import smallthingz.ui.runtime.IntRenderBinding
 import smallthingz.ui.text.NativeTypographyRole as TextRole
 import smallthingz.ui.text.style.TextOverflow
 import smallthingz.ui.text.view.ParagraphView
@@ -151,6 +152,9 @@ internal class BridgeScreen(
     private val nearbyRows = dividedRows()
     private val nearbyGroup = group(nearbyRows)
     private val nearbyHeading = section("0 nearby devices")
+    private val nearbyCount = IntRenderBinding { count ->
+        nearbyHeading.updateText(if (count == 1) "1 nearby device" else "$count nearby devices")
+    }
     private val refreshGlyph = ImageView(activity).apply {
         setImageDrawable(ReverbIconDrawable(ReverbIcon.Reset, environment.textDensity.density, colors.muted))
     }
@@ -267,6 +271,10 @@ internal class BridgeScreen(
     private var recoveryRoutePlan: SessionPlan? = null
     private val mediaSummary = text("", TextRole.BODY_SMALL, colors.muted).apply {
         setPaddingRelative(dp(14), dp(5), dp(14), 0)
+    }
+    private val playingCount = IntRenderBinding { playing ->
+        mediaSummary.updateText("$playing playing")
+        mediaSummary.visibility = if (playing > 1) View.VISIBLE else View.GONE
     }
     private val mediaNotice = text("", TextRole.BODY_SMALL, colors.muted).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -1028,7 +1036,7 @@ internal class BridgeScreen(
         val selected = discovery.selectedDevice
         val nearby = if (listening) discovery.devices.filter { it.id != selected?.id } else emptyList()
         val count = nearby.size
-        nearbyHeading.updateText(if (count == 1) "1 nearby device" else "$count nearby devices")
+        nearbyCount.bind(count)
         bindError(discoveryError, discovery.discoveryError)
         val visibleOffer = offer?.takeIf { listening && !lastPending && !lastState.running }
         if (visibleOffer != null) {
@@ -1950,8 +1958,7 @@ internal class BridgeScreen(
             for (player in players) mediaPlayerRows.bringChildToFront(mediaRows.getValue(player.id).view)
         }
         val playing = players.count { it.playing }
-        mediaSummary.updateText("$playing playing")
-        mediaSummary.visibility = if (playing > 1) View.VISIBLE else View.GONE
+        playingCount.bind(playing)
         mediaNotice.updateText(message)
         mediaNotice.visibility = if (message.isNotEmpty()) View.VISIBLE else View.GONE
         mediaPlayerRows.visibility = if (players.isNotEmpty()) View.VISIBLE else View.GONE
@@ -1965,7 +1972,8 @@ internal class BridgeScreen(
         recoveringRows.forEach { it.close() }
         recoveringRows.clear()
         mediaPlayerRows.removeAllViews()
-        mediaSummary.visibility = View.GONE
+        playingCount.invalidate()
+        if (mediaSummary.visibility != View.GONE) mediaSummary.visibility = View.GONE
         mediaNotice.visibility = View.GONE
     }
 

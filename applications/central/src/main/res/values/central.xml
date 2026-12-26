@@ -1,0 +1,13 @@
+<resources>
+    <string name="central_devices">My devices</string>
+    <string name="central_empty">No other devices linked</string>
+    <string name="central_start">Link another device</string>
+    <string name="central_compare">Only link a device you own. Check that both screens show the same code for %1$s.</string>
+    <string name="central_match">Codes match</string>
+    <string name="central_cancel">Cancel</string>
+    <string name="central_remove">Unlink %1$s</string>
+    <string name="central_warning">Stop future sync with %1$s? Copies already on that device may remain.</string>
+    <string name="central_confirm">Confirm unlink</string>
+    <string name="central_apps">App sync</string>
+    <string name="central_sync">Sync %1$s</string>
+</resources>
