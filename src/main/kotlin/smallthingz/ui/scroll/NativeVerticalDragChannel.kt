@@ -9,7 +9,6 @@ import smallthingz.ui.input.phase.NativeDragSink
 
 import smallthingz.ui.geometry.Offset
 import smallthingz.ui.unit.Velocity
-import smallthingz.ui.scroll.NativeVerticalScrollOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,11 +17,18 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** The gesture and release share one mutation owner, including for measured lazy lists. */
+interface NativeVerticalDragOwner {
+    fun onDragStart() = Unit
+    suspend fun drag(block: suspend NativeVerticalDragScope.() -> Unit)
+    suspend fun onScrollStopped(physicalVelocityY: Float)
+}
+
 /** One attached vertical input node. No detector, View scrolling or alternate mutation state. */
-internal class NativeVerticalDragChannel(
-    private val owner: NativeVerticalScrollOwner,
+class NativeVerticalDragChannel(
+    private val owner: NativeVerticalDragOwner,
     scope: CoroutineScope,
-    private val onPointerDragCancelled: (() -> Unit)?,
+    private val onPointerDragCancelled: (() -> Unit)? = null,
 ) : NativeDragSink, AutoCloseable {
     private val nodeJob = SupervisorJob(scope.coroutineContext[Job])
     private val nodeScope = CoroutineScope(scope.coroutineContext + nodeJob)
@@ -36,6 +42,7 @@ internal class NativeVerticalDragChannel(
     private var listener: Job? = null
 
     override fun start(position: Offset) {
+        owner.onDragStart()
         if (listener == null) listener = nodeScope.launch {
             while (isActive) {
                 var event = events.receive()

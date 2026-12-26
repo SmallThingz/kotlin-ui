@@ -47,7 +47,7 @@ class NativeVerticalScrollOwner(
     private val frames: MonotonicFrameClock,
     private val flingHost: NativeVerticalFlingHost,
     private val overscroll: NativeVerticalOverscroll? = null,
-) {
+) : NativeVerticalDragOwner {
     val state: NativeVerticalScrollState get() = engine.state
 
     // Sheet paging belongs to the content; only a gesture may move its dismissal anchor.
@@ -73,7 +73,7 @@ class NativeVerticalScrollOwner(
     }
 
     /** The shared input channel invokes this once per admitted drag, not once per delta. */
-    suspend fun drag(block: suspend NativeVerticalDragScope.() -> Unit) {
+    override suspend fun drag(block: suspend NativeVerticalDragScope.() -> Unit) {
         state.mutate(MutatePriority.UserInput) { dragScope.block() }
     }
 
@@ -84,24 +84,9 @@ class NativeVerticalScrollOwner(
 
     /** Scrollable.semanticsScrollBy: default spring, logical deltas, consumed-distance accumulator. */
     suspend fun semanticsScrollBy(logicalDelta: Float): Float {
-        var consumedTotal = 0f
-        state.mutate(MutatePriority.Default) {
-            val animation = TargetBasedAnimation(spring<Float>(), Float.VectorConverter, 0f, logicalDelta)
-            val clock = ScrollPlayTime()
-            val duration = coroutineContext[MotionDurationScale]
-            // Initialize the platform cache before the clock admits the first frame.
-            duration?.scaleFactor
-            var finished = false
-            val sample: (Long) -> Unit = { frame ->
-                val playTime = clock.advance(frame, duration?.scaleFactor ?: 1f)
-                val current = animation.getValueFromNanos(playTime)
-                val delta = current - consumedTotal
-                consumedTotal += scrollPageBy(delta)
-                finished = animation.isFinishedFromNanos(playTime)
-            }
-            while (!finished) frames.withFrameNanos(sample)
+        return state.mutate(MutatePriority.Default) {
+            frames.animateVerticalScroll(logicalDelta, ::scrollPageBy)
         }
-        return consumedTotal
     }
 
     /**
@@ -136,7 +121,7 @@ class NativeVerticalScrollOwner(
      * The direct drag terminal. Pre-fling happens before the Default mutation, post-fling after it.
      * There is intentionally no finally that invents post-fling or edge release after cancellation.
      */
-    suspend fun onScrollStopped(physicalVelocityY: Float) {
+    override suspend fun onScrollStopped(physicalVelocityY: Float) {
         val edge = overscroll
         val start = if (edge != null && (state.canScrollForward || state.canScrollBackward)) {
             edge.beginFling(physicalVelocityY)
@@ -174,34 +159,13 @@ class NativeVerticalScrollOwner(
 
     private suspend fun performDefaultFling(logicalVelocity: Float): Float =
         coroutineScope {
-            val duration = coroutineContext[MotionDurationScale]
-            var leftover = logicalVelocity
-            val fling = NativeVerticalFling(
-                decay = decay,
-                consume = { logicalDelta ->
-                    // This source-local cancellation does not cancel the coroutine Job. Its
-                    // current velocity therefore reaches nested post-fling if the node scope lives.
-                    if (kotlin.math.abs(logicalDelta) != 0f && !flingHost.isAttached()) {
-                        throw NativeDetachedScrollFlingCancellation()
-                    }
-                    -scrollWithOverscroll(-logicalDelta, NativeVerticalScrollSource.SIDE_EFFECT)
-                },
-                finished = { leftover = it },
-            )
-            val sample: (Long) -> Unit = { fling.frame(it, duration?.scaleFactor ?: 1f) }
-            fling.start(logicalVelocity)
-            try {
-                // Initialize the platform cache before awaiting an animation frame.
-                if (fling.isRunning) duration?.scaleFactor
-                while (fling.isRunning) frames.withFrameNanos(sample)
-            } catch (_: CancellationException) {
-                leftover = fling.remainingVelocity
-            } finally {
-                // Retires only this invocation's sampler. This never runs nested callbacks or
-                // releases an edge effect while the source coroutine may have been cancelled.
-                fling.cancel()
+            frames.animateVerticalFling(logicalVelocity, decay) { logicalDelta ->
+                // A detached sample returns its remaining velocity to the live nested parent.
+                if (logicalDelta != 0f && !flingHost.isAttached()) {
+                    throw NativeDetachedScrollFlingCancellation()
+                }
+                -scrollWithOverscroll(-logicalDelta, NativeVerticalScrollSource.SIDE_EFFECT)
             }
-            leftover
         }
 
     private fun scrollWithOverscroll(physicalY: Float, source: NativeVerticalScrollSource): Float {
@@ -214,3 +178,46 @@ class NativeVerticalScrollOwner(
 private class NativeDetachedScrollFlingCancellation : CancellationException(
     "The scroll node detached during a nonzero fling sample"
 )
+
+/** Logical deltas. Each frame catches up from actual consumption, including nested scrolling. */
+suspend fun MonotonicFrameClock.animateVerticalScroll(
+    logicalDelta: Float,
+    consume: (Float) -> Float,
+): Float {
+    var consumed = 0f
+    val animation = TargetBasedAnimation(spring<Float>(), Float.VectorConverter, 0f, logicalDelta)
+    val clock = ScrollPlayTime()
+    val duration = coroutineContext[MotionDurationScale]
+    // Initialize the platform scale cache before the first frame, then read the live scale.
+    duration?.scaleFactor
+    var finished = false
+    val sample: (Long) -> Unit = { time ->
+        val playTime = clock.advance(time, duration?.scaleFactor ?: 1f)
+        consumed += consume(animation.getValueFromNanos(playTime) - consumed)
+        finished = animation.isFinishedFromNanos(playTime)
+    }
+    while (!finished) withFrameNanos(sample)
+    return consumed
+}
+
+/** The caller owns the mutation and nested pre/post-fling. Returns unused logical velocity. */
+suspend fun MonotonicFrameClock.animateVerticalFling(
+    logicalVelocity: Float,
+    decay: FloatDecayAnimationSpec,
+    consume: (Float) -> Float,
+): Float {
+    val duration = coroutineContext[MotionDurationScale]
+    var leftover = logicalVelocity
+    val fling = NativeVerticalFling(decay, consume) { leftover = it }
+    val sample: (Long) -> Unit = { fling.frame(it, duration?.scaleFactor ?: 1f) }
+    fling.start(logicalVelocity)
+    try {
+        if (fling.isRunning) duration?.scaleFactor
+        while (fling.isRunning) withFrameNanos(sample)
+    } catch (_: CancellationException) {
+        leftover = fling.remainingVelocity
+    } finally {
+        fling.cancel()
+    }
+    return leftover
+}
