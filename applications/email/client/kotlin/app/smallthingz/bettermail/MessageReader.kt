@@ -3,6 +3,8 @@ package app.smallthingz.bettermail
 import smallthingz.ui.email.ReaderHeaderActions
 import smallthingz.ui.email.ReaderSourceJob
 import smallthingz.ui.email.ReaderPrintAdmission
+import smallthingz.ui.email.ReaderActionScope
+import smallthingz.ui.email.admittedReaderPage
 import smallthingz.ui.email.RendererLease
 import android.content.Intent
 import android.text.TextUtils
@@ -99,15 +101,17 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         }, -2, -2)
     }
 
-    private fun activePage() = current?.takeIf {
-        ui.model.reading && ui.model.page.value === it && !ui.model.busy.value && ui.editor == null &&
-            !ui.inPage && isShown && ui.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-    }
+    private fun activePage(scope: ReaderActionScope = ReaderActionScope.EngineOrCompose) = admittedReaderPage(
+        current, ui.model.page.value,
+        ui.model.reading && ui.editor == null && !ui.inPage && isShown &&
+            ui.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+        ui.model.busy.value, scope
+    )
 
     fun printAdmission(page: JSONObject): (() -> Boolean)? {
-        if (activePage() !== page) return null
+        if (activePage(ReaderActionScope.Presentation) !== page) return null
         val receipt = ReaderPrintAdmission(page, viewEpoch)
-        return { receipt.admits(activePage(), viewEpoch) }
+        return { receipt.admits(activePage(ReaderActionScope.Presentation), viewEpoch) }
     }
 
     private fun forward(page: JSONObject) {
@@ -322,7 +326,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     }
 
     fun toggleFormat() {
-        val page = activePage() ?: return
+        val page = activePage(ReaderActionScope.Presentation) ?: return
         val epoch=viewEpoch
         val rich = page.label("rich")
         if (rich.isEmpty() || page.originalSourceId() == null || formatPending?.isActive == true) return
@@ -331,6 +335,12 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             showPlain = false
             updateFormatAction()
             renderBody(rich, true, true)
+            return
+        }
+        // Switching back to the already retained HTML is presentation-only.
+        // Loading the original plain text still requires the engine receipt.
+        if (activePage() !== page) {
+            ui.notice("Another mail operation is in progress. Try again when it finishes.")
             return
         }
         formatAction?.isEnabled = false
