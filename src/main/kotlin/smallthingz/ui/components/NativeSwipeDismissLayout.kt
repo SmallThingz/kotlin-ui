@@ -264,6 +264,14 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
             return true
         }
 
+        // A vertical or ambiguous drag inside a wide clickable row must
+        // not turn into Undo on release. Also cover a coalesced MOVE.
+        if ((phase == NativeNoticeSwipePhase.Pending || phase == NativeNoticeSwipePhase.Rejected) &&
+            (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) &&
+            (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop)) {
+            abortTouch(event)
+            return true
+        }
         val tracking = phase == NativeNoticeSwipePhase.Pending
         if (action == MotionEvent.ACTION_UP) {
             childStream = false

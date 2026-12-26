@@ -1,6 +1,7 @@
 package smallthingz.ui.control
 
 import android.content.Context
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -38,23 +39,47 @@ class ControlChrome(
     private val density = Density(context)
     private val fonts = createFontFamilyResolver(context)
     private val address = SettingsSection(context, colors)
-    private val location = address.row("")
-    private val actions = LinearLayout(context)
+    private val location = address.row("").apply {
+        titleView.maxLines = 1
+        titleView.ellipsize = TextUtils.TruncateAt.END
+    }
+    private val actions = LinearLayout(context).apply { gravity = Gravity.CENTER }
     private val strip = HorizontalScrollView(context).apply {
         visibility = GONE
-        isHorizontalScrollBarEnabled = false
+        isFillViewport = true
         addView(actions, -2, -2)
     }
+    private val navigation = object : LinearLayout(context) {
+        // Reserve room for the scrolling strip even with long translated menu labels.
+        override fun measureChildWithMargins(
+            child: View, parentWidth: Int, widthUsed: Int, parentHeight: Int, heightUsed: Int,
+        ) {
+            val limit = if (child !== strip && strip.visibility == VISIBLE &&
+                MeasureSpec.getMode(parentWidth) != MeasureSpec.UNSPECIFIED) {
+                MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(parentWidth) / 2, MeasureSpec.AT_MOST)
+            } else parentWidth
+            super.measureChildWithMargins(child, limit, widthUsed, parentHeight, heightUsed)
+        }
+    }.apply {
+        gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        addView(strip, LayoutParams(0, -2, 1f))
+        visibility = GONE
+    }
+    private var pinned: NativeButtonTouchTarget? = null
+    private var pinnedId: String? = null
     private val bar = LinearLayout(context).apply {
         orientation = VERTICAL
         setBackgroundColor(colors.surface)
         addView(address.view, -1, -2)
-        addView(strip, -1, -2)
+        addView(navigation, -1, -2)
     }
     private val viewport = FrameLayout(context)
     private val swipe = NativeSwipeDismissLayout(context)
     private val feedback = SettingsSection(context, colors)
-    private val noticeRow = feedback.row("")
+    private val noticeRow = feedback.row("").apply {
+        titleView.maxLines = 2
+        titleView.ellipsize = TextUtils.TruncateAt.END
+    }
     private val targets = mutableMapOf<String, NativeButtonTouchTarget>()
     private var previous = emptyList<ChromeAction>()
 
@@ -66,12 +91,26 @@ class ControlChrome(
         addView(bar, -1, -2)
         viewport.addView(content, -1, -1)
         viewport.addView(swipe, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        viewport.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (l != oldL || t != oldT || r != oldR || b != oldB) swipe.cancelPendingInputEvents()
+        }
         addView(viewport, LayoutParams(-1, 0, 1f))
     }
 
-    fun bind(edge: AddressEdge, addressLabel: String, commands: List<ChromeAction>, notice: UndoNotice? = null) {
+    fun bind(edge: AddressEdge, addressLabel: String, commands: List<ChromeAction>, notice: UndoNotice? = null) =
+        bind(edge, addressLabel, commands, notice, overflow = null)
+
+    /** Keeps [overflow] at the trailing edge while navigation commands scroll independently. */
+    fun bind(
+        edge: AddressEdge,
+        addressLabel: String,
+        commands: List<ChromeAction>,
+        notice: UndoNotice? = null,
+        overflow: ChromeAction?,
+    ) {
         val host = checkNotNull(owner)
         require(commands.distinctBy { it.id }.size == commands.size)
+        require(overflow == null || commands.none { it.id == overflow.id })
         val top = edge == AddressEdge.Top
         if ((getChildAt(0) === bar) != top) {
             val focused = bar.findFocus()
@@ -83,17 +122,43 @@ class ControlChrome(
         }
         location.bind(addressLabel, onClick = host::editAddress)
         bindActions(commands)
+        bindOverflow(overflow)
+        navigation.visibility = if (commands.isEmpty() && overflow == null) GONE else VISIBLE
         if (notice == null) {
             swipe.bindDismissal(null, null)
             swipe.visibility = GONE
             noticeRow.bind("")
         } else {
-            swipe.bindDismissal(notice.id) { host.dismiss(notice.id) }
+            swipe.bindDismissal(notice.id) {
+                swipe.visibility = GONE
+                host.dismiss(notice.id)
+            }
+            if (!swipe.acceptsNativeInput) return
             noticeRow.bind(notice.message, value = notice.undoLabel) {
                 swipe.runNoticeAction { host.undo(notice.id) }
             }
             swipe.visibility = VISIBLE
         }
+    }
+
+    private fun newTarget(id: String): NativeButtonTouchTarget {
+        val button = NativeMaterialButtonView(context, NativeUiAppearance.Default.buttons.text,
+            density, fonts) { owner?.action(id) }
+        button.filterTouchesWhenObscured = true
+        return NativeButtonTouchTarget(button)
+    }
+
+    private fun bindOverflow(command: ChromeAction?) {
+        if (pinnedId != command?.id) {
+            pinned?.let {
+                it.button.close()
+                navigation.removeView(it)
+            }
+            pinnedId = command?.id
+            pinned = command?.let { newTarget(it.id) }
+            pinned?.let { navigation.addView(it, LayoutParams(-2, -2)) }
+        }
+        if (command != null) pinned?.button?.bind(command.label, command.enabled, colors.buttonPalette)
     }
 
     private fun bindActions(commands: List<ChromeAction>) {
@@ -109,10 +174,7 @@ class ControlChrome(
         commands.forEachIndexed { index, command ->
             val id = command.id
             val target = targets.getOrPut(id) {
-                val button = NativeMaterialButtonView(context, NativeUiAppearance.Default.buttons.text,
-                    density, fonts) { owner?.action(id) }
-                button.filterTouchesWhenObscured = true
-                NativeButtonTouchTarget(button).also { actions.addView(it, index, LayoutParams(-2, -2)) }
+                newTarget(id).also { actions.addView(it, index, LayoutParams(-2, -2)) }
             }
             target.button.bind(command.label, command.enabled, colors.buttonPalette)
         }
@@ -130,6 +192,7 @@ class ControlChrome(
         noticeRow.bind("")
         location.bind("")
         targets.values.forEach { it.button.close() }
+        bindOverflow(null)
         targets.clear()
         actions.removeAllViews()
         viewport.removeAllViews()
