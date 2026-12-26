@@ -62,6 +62,15 @@ public:
  bool busy()const{return (active&&active->op!="unpin"&&!metadataOp(active->op))||queued.has_value();}
  bool metadataAvailable()const{return process&&ready&&!closing&&!retired&&!active&&!queued&&unpins.isEmpty()&&!groupedTask;}
  quint64 listingReceipt(const QString&uri)const{return ready&&!closing&&latestListingUri==uri?latestListing:0;}
+ // Closing a tab must not let its waiting scan consume the next
+ // listing receipt. Leave in-flight requests and operation scans alone.
+ void dropQueuedListing(quint64 owner,const QString&reason=QStringLiteral("MTP folder tab closed")){
+  if(!owner||!queued||queued->listingOwner!=owner||queued->op!="scan"||
+     !queued->listingBatch||queued->grouped||queued->cancellable||queued->task)return;
+  auto old=std::move(*queued);queued.reset();
+  fail(old,reason);
+  dispatch();armIdle();
+ }
  void preferListing(quint64 owner){
   wanted=true;idle.stop();
   if(active&&active->op=="scan"&&active->listingBatch&&active->listingOwner==owner&&queued&&queued->op=="scan"&&queued->listingBatch&&queued->listingOwner!=owner){

@@ -42,6 +42,7 @@ class FilePropertiesDialog final : public QDialog {
         bool ok=false;auto n=s.toULongLong(&ok);
         return ok?QLocale().formattedDataSize(qint64(qMin(n,qulonglong(std::numeric_limits<qint64>::max()))))+QStringLiteral(" (%1 bytes)").arg(QLocale().toString(n)):QStringLiteral("Unavailable");
     }
+    unsigned checkedMode()const{unsigned mode=0;for(size_t i=0;i<bits.size();++i)if(bits[i]->isChecked())mode|=masks[i];return mode;}
     unsigned currentMode(bool*ok=nullptr)const{return octal->text().toUInt(ok,8);}
     bool virtualItem()const{return data.value("virtual").toBool();}
     bool folderItem()const{return data.value("kind").toString()=="Folder";}
@@ -311,8 +312,8 @@ public:
         connect(advancedButton,&QToolButton::toggled,this,[this](bool open){advancedButton->setArrowType(open?Qt::DownArrow:Qt::RightArrow);advanced->setVisible(open);});
         auto*modeRow=new QHBoxLayout;modeStatus=hint({},accessSection);modeStatus->setObjectName("permissionModeStatus");modeRow->addWidget(modeStatus,1);resetMode=new QPushButton("Reset",accessSection);resetMode->setObjectName("resetPermissions");modeRow->addWidget(resetMode);applyMode=new QPushButton("Apply permissions",accessSection);applyMode->setObjectName("applyPermissions");modeRow->addWidget(applyMode);accessLayout->addLayout(modeRow);perm->addWidget(accessSection);
         ownershipSection=new QWidget(permissions);auto*ownLayout=new QVBoxLayout(ownershipSection);ownLayout->setContentsMargins(0,0,0,0);ownLayout->setSpacing(5);ownLayout->addWidget(heading("Ownership",ownershipSection));auto*ownership=new QFormLayout;formStyle(ownership);fieldOwner(ownership);ownLayout->addLayout(ownership);resetOwnership=new QPushButton("Reset ownership",ownershipSection);resetOwnership->setObjectName("resetOwnership");ownLayout->addWidget(resetOwnership,0,Qt::AlignRight);perm->addWidget(ownershipSection);
-        for(int r=0;r<3;++r)connect(access[r],&QComboBox::currentIndexChanged,this,[this,r](int index){if(index<0)return;bool ok=false;auto mode=currentMode(&ok);if(!ok)mode=storedMode();const auto shift=6-3*r;mode=(mode&~(7u<<shift))|(unsigned(access[r]->currentData().toInt())<<shift);octal->setText(modeText(mode));});
-        for(auto*box:bits)connect(box,&QCheckBox::toggled,this,[this]{unsigned mode=0;for(size_t i=0;i<bits.size();++i)if(bits[i]->isChecked())mode|=masks[i];octal->setText(modeText(mode));syncEnabled();});
+        for(int r=0;r<3;++r)connect(access[r],&QComboBox::currentIndexChanged,this,[this,r](int index){if(index<0)return;auto mode=checkedMode();const auto shift=6-3*r;mode=(mode&~(7u<<shift))|(unsigned(access[r]->currentData().toInt())<<shift);octal->setText(modeText(mode));});
+        for(auto*box:bits)connect(box,&QCheckBox::toggled,this,[this]{octal->setText(modeText(checkedMode()));syncEnabled();});
         connect(octal,&QLineEdit::textChanged,this,[this]{bool ok=false;auto mode=currentMode(&ok);if(ok&&mode<=07777)syncBits(mode);syncEnabled();});
         connect(resetMode,&QPushButton::clicked,this,[this]{octal->setText(modeText(storedMode()));});
         connect(applyMode,&QPushButton::clicked,this,[this]{if(applyMode->isEnabled())perform("mode",octal->text());});
@@ -340,6 +341,7 @@ public:
     void setSnapshot(const QJsonObject&snapshot){
         const auto completedField=std::exchange(pendingField,QString()),requestedValue=std::exchange(pendingValue,QString());
         const auto oldMode=data.value("mode").toString();const auto draftMode=octal->text(),draftGroup=group->currentData().toString(),draftOwner=ownerId->text();
+        const auto draftBits=checkedMode();
         const bool refreshing=!completedField.isEmpty();
         const bool keepMode=refreshing&&completedField!="mode"&&draftMode!=oldMode;
         const bool keepGroup=refreshing&&completedField!="group"&&!draftGroup.isEmpty()&&draftGroup!=data.value("gid").toString();
@@ -377,15 +379,19 @@ public:
         if(keepGroup){const int index=group->findData(draftGroup);if(editable&&index>=0)group->setCurrentIndex(index);else notices<<"Unapplied group is no longer available; current group shown.";}
         if(keepOwner){if(root)ownerId->setText(draftOwner);else notices<<"Unapplied owner is no longer editable; current owner shown.";}
         const auto actualMode=data.value("mode").toString();auto modeDraft=keepMode&&editable?draftMode:actualMode;
+        bool draftOk=false;auto bitsMode=modeDraft.toUInt(&draftOk,8);draftOk=draftOk&&bitsMode<=07777;
+        // Invalid text leaves the last valid visible permission draft intact.
+        // An independent ownership receipt must not replace those checked bits.
+        if(!draftOk)bitsMode=keepMode&&editable?draftBits:storedMode();
         if(keepMode&&editable&&(completedField=="owner"||completedField=="group")){
-            bool valid=false;const unsigned requested=draftMode.toUInt(&valid,8),old=oldMode.toUInt(nullptr,8),actual=storedMode();
+            const unsigned old=oldMode.toUInt(nullptr,8),actual=storedMode();
             // Preserve explicitly edited special bits, but do not silently
             // put back bits cleared by chown that the draft never changed.
-            if(valid&&requested<=07777){const unsigned untouchedSpecial=07000u&~(requested^old);const unsigned rebased=(requested&~untouchedSpecial)|(actual&untouchedSpecial);
-                if(rebased!=requested){modeDraft=modeText(rebased);notices<<"Unedited special mode bits were refreshed after the ownership change.";}}
+            const unsigned untouchedSpecial=07000u&~(bitsMode^old);const unsigned rebased=(bitsMode&~untouchedSpecial)|(actual&untouchedSpecial);
+            if(rebased!=bitsMode){bitsMode=rebased;if(draftOk)modeDraft=modeText(rebased);notices<<"Unedited special mode bits were refreshed after the ownership change.";}
         }
         if(keepMode&&!editable)notices<<"Unapplied permissions are no longer editable; current mode shown.";
-        {QSignalBlocker b(octal);octal->setText(modeDraft);}bool draftOk=false;const auto bitsMode=modeDraft.toUInt(&draftOk,8);syncBits(draftOk&&bitsMode<=07777?bitsMode:storedMode());
+        {QSignalBlocker b(octal);octal->setText(modeDraft);}syncBits(bitsMode);
         if(completedField=="mode"&&requestedValue.toUInt(nullptr,8)!=storedMode())notices<<QStringLiteral("Requested mode %1; filesystem applied %2.").arg(modeText(requestedValue.toUInt(nullptr,8)),actualMode);
         if((completedField=="owner"||completedField=="group")&&oldMode!=actualMode)notices<<QStringLiteral("Ownership change updated the actual mode from %1 to %2.").arg(oldMode,actualMode);
         if(completedField=="owner"&&requestedValue!=data.value("uid").toString())notices<<QStringLiteral("Requested owner differs from the refreshed ownership.");

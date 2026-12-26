@@ -8,9 +8,60 @@
 #include <QByteArray>
 #include <QPointer>
 #include <QProcess>
+#include <QElapsedTimer>
+#include <QTimer>
+#include <memory>
+#include <optional>
 #include <QLocale>
 #include <functional>
 #include <limits>
+
+// Drain the existing native batch worker's ordered stdout protocol in
+// bounded GUI turns. QProcess owns buffering and remains the sole worker;
+// a finished signal is a receipt to settle *after* complete lines drain.
+class BatchOutputDrain final:public std::enable_shared_from_this<BatchOutputDrain>{
+public:
+ using Line=std::function<void(QByteArray)>;
+ using Finish=std::function<void(int,QProcess::ExitStatus,bool)>;
+ static constexpr int linesPerTurn=32;
+ static constexpr qint64 millisecondsPerTurn=5;
+ static void attach(QProcess*worker,QObject*context,Line line,Finish finish){
+  worker->setReadChannel(QProcess::StandardOutput);
+  auto drain=std::shared_ptr<BatchOutputDrain>(new BatchOutputDrain(worker,context,std::move(line),std::move(finish)));
+  QObject::connect(worker,&QProcess::readyReadStandardOutput,context,[drain]{drain->consume();});
+  QObject::connect(worker,&QProcess::finished,context,[drain](int code,QProcess::ExitStatus status){
+   if(drain->settled||drain->terminal)return;
+   drain->terminal=std::make_pair(code,status);drain->consume();
+  });
+ }
+private:
+ BatchOutputDrain(QProcess*p,QObject*c,Line l,Finish f):worker(p),context(c),line(std::move(l)),finish(std::move(f)){}
+ QPointer<QProcess> worker;QPointer<QObject> context;
+ Line line;Finish finish;std::optional<std::pair<int,QProcess::ExitStatus>> terminal;
+ bool draining=false,queued=false,settled=false;
+ void consume(){
+  if(!worker||!context||draining||queued||settled)return;
+  draining=true;QElapsedTimer elapsed;elapsed.start();int lines=0;
+  while(worker&&context&&worker->canReadLine()&&lines<linesPerTurn&&(!lines||elapsed.elapsed()<millisecondsPerTurn)){
+   auto raw=worker->readLine().trimmed();++lines;line(std::move(raw));
+  }
+  draining=false;
+  if(!worker||!context)return;
+  if(worker->canReadLine()){
+   // No idle timer or extra worker. One continuation at a time, cancelled
+   // automatically if its exact QProcess owner is destroyed.
+   queued=true;auto self=shared_from_this();QTimer::singleShot(0,worker.data(),[self]{self->queued=false;self->consume();});return;
+  }
+  if(terminal){
+   const auto [code,status]=*terminal;
+   // A trailing unterminated record is not a complete mutation receipt.
+   // Never parse it or report a clean success/cancel. Keep all complete
+   // preceding receipts; let the owner conservatively invalidate scope.
+   const bool incomplete=worker->bytesAvailable()!=0;
+   settled=true;finish(code,status,incomplete);
+  }
+ }
+};
 
 // GUI-thread registry. File mutations remain in the existing worker; the
 // registry stores bounded presentation state, never owns another worker.
@@ -19,7 +70,7 @@ public:
  enum class State {Running,Pausing,Paused,Cancelling,Completed,Failed,Cancelled};
  struct Task {
   quint64 id=0; QString title,detail,error,unit; State state=State::Running;
-  quint64 done=0,total=0; bool canPause=false,canCancel=false; QString activity,cancelText;quint64 controlEpoch=0;bool notifyCompletion=true,currentCopyControl=false,unexpectedControlStop=false;QByteArray transferPhase;
+  quint64 done=0,total=0; bool canPause=false,canCancel=false; QString activity,cancelText;quint64 controlEpoch=0;bool notifyCompletion=true,currentCopyControl=false,unexpectedControlStop=false;QByteArray transferPhase;bool copyScopeFinal=false;
  };
  // Zero means membership/order changed; otherwise only that row changed.
  std::function<void(quint64)> changed;
@@ -50,14 +101,14 @@ public:
  void activity(quint64 id,QString text){auto*t=find(id);if(t&&!finished(t->state)&&t->activity!=text){t->activity=std::move(text);emitChanged(id);}}
  // Fixed worker phase protocol, never a guessed file-byte percentage.
  // A single unknown item gets an indeterminate bar; multi-item counts
- // continue to describe completed items, not the current directory.
+ // continue to describe processed items, not the current directory.
  void transferPhase(quint64 id,const QByteArray&phase,bool single,bool moving){
   auto*t=find(id);if(!t||finished(t->state)||!controls.contains(id))return;
   QString text;
   if(phase=="preparing")text=moving?tr("Preparing move"):tr("Preparing copy");
   else if(phase==(moving?"move-known":"copy-known"))text=moving?tr("Moving"):tr("Copying");
   else if(phase==(moving?"move-unknown":"copy-unknown"))text=moving?tr("Moving (total unknown)"):tr("Copying (total unknown)");
-  else if(phase=="retiring-copy"&&single&&!moving&&t->currentCopyControl)text=tr("Cleaning up private copy");
+  else if(phase=="retiring-copy"&&!moving&&t->currentCopyControl)text=tr("Cleaning up private copy");
   else if(phase=="finalizing")text=tr("Finalizing result");
   else return;
   const bool retiring=phase=="retiring-copy";
@@ -92,7 +143,17 @@ public:
   auto*t=find(id);if(!t||finished(t->state)||!handler)return;
   customCancels.insert(id,std::move(handler));t->canCancel=true;t->cancelText=std::move(text);emitChanged(id);
  }
- void currentCopyScope(quint64 id){auto*t=find(id);if(t&&!finished(t->state)&&controls.contains(id)&&!t->currentCopyControl){t->currentCopyControl=true;emitChanged(id);}}
+ // Only the trusted native Copy worker emits these ordered item scopes.
+ // A private cleanup disables controls for that item; the exact boundary
+ // re-enables them only if a further item remains. No final scope can be
+ // reopened by another progress record.
+ void currentCopyScope(quint64 id){auto*t=find(id);if(!t||finished(t->state)||!controls.contains(id)||t->copyScopeFinal)return;
+  if(!t->currentCopyControl){t->currentCopyControl=true;emitChanged(id);}}
+ void copyItemBoundary(quint64 id,bool remaining){auto*t=find(id);if(!t||finished(t->state)||!controls.contains(id)||t->copyScopeFinal)return;
+  const bool changed=t->currentCopyControl||t->canPause!=remaining||t->canCancel!=remaining;
+  t->currentCopyControl=false;t->canPause=t->canCancel=remaining;t->copyScopeFinal=!remaining;
+  if(changed)emitChanged(id);
+ }
  void pause(quint64 id){auto*t=find(id);if(t&&t->canPause&&t->state==State::Running&&send(id,"pause")){t=find(id);if(t&&!finished(t->state)){t->state=State::Pausing;emitChanged(id);}}}
  void resume(quint64 id){auto*t=find(id);if(t&&t->canPause&&(t->state==State::Pausing||t->state==State::Paused)&&send(id,"resume")){t=find(id);if(t&&!finished(t->state)){t->state=State::Running;emitChanged(id);}}}
  void cancel(quint64 id){

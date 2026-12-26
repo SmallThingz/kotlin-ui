@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <cstdlib>
 #include <utility>
 #include <sys/stat.h>
 #include <sys/vfs.h>
@@ -228,20 +229,38 @@ struct DragLease {
     // which cannot stream. Fall back to the system temp directory only
     // when a suitable runtime filesystem is unavailable.
     static QString runtimeRam(){
-        const auto path=QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-        if(path.isEmpty()||!QDir::isAbsolutePath(path))return {};
+        // The core's cleanup admission must recognize this exact parent.
+        // Do not let QStandardPaths invent a runtime fallback not owned by
+        // the explicit XDG_RUNTIME_DIR contract.
+        const auto raw=qgetenv("XDG_RUNTIME_DIR");const auto path=QFile::decodeName(raw);
+        if(QFile::encodeName(path)!=raw||path.isEmpty()||!QDir::isAbsolutePath(path)||QDir::cleanPath(path)!=path||
+           QFileInfo(path).canonicalFilePath()!=path)return {};
         const auto native=QFile::encodeName(path);
         const int fd=::open(native.constData(),O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         if(fd<0)return {};
         struct stat st{};struct statfs fs{};
-        const bool safe=::fstat(fd,&st)==0&&S_ISDIR(st.st_mode)&&st.st_uid==::geteuid()&&!(st.st_mode&077)&&
+        const bool safe=::fstat(fd,&st)==0&&S_ISDIR(st.st_mode)&&st.st_uid==::geteuid()&&(st.st_mode&07777)==0700&&
                         ::fstatfs(fd,&fs)==0&&fs.f_type==TMPFS_MAGIC;
         ::close(fd);return safe?path:QString();
     }
+    // Match the Linux native helper's std::env::temp_dir contract exactly.
+    // Do not let Qt normalize an unadmitted environment path into a new
+    // spelling that the eventual native cleanup would refuse.
+    static QString systemTempRoot(){
+        if(!qEnvironmentVariableIsSet("TMPDIR"))return QStringLiteral("/tmp");
+        const auto raw=qgetenv("TMPDIR");const auto path=QFile::decodeName(raw);
+        return QFile::encodeName(path)==raw?path:QString();
+    }
     QString ramRoot=runtimeRam();
-    QTemporaryDir dir{QDir(ramRoot.isEmpty()?QDir::tempPath():ramRoot).filePath("myfm-drag-XXXXXX")};
+    QString baseRoot=ramRoot.isEmpty()?systemTempRoot():ramRoot;
+    // Pin the parent before even creating the private export directory.
+    int parentRoot=::open(QFile::encodeName(baseRoot).constData(),O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    QString stagePath;
+    QByteArray stageLeaf;
     QString core;
     int root=-1;
+    struct stat createdMeta{};
+    bool haveCreatedMeta=false,preAdmissionResidual=false;
     bool cleanupAttempted=false, preserveOnDestroy=false;
     qint64 retireDeadline=0;
     static constexpr qint64 retentionMs=30*60*1000;
@@ -253,59 +272,123 @@ struct DragLease {
     }
     quint64 budget=0, used=0;
     int nodeBudget=0, nodes=0;
-    explicit DragLease(QString program):core(std::move(program)){
-        // Qt's recursive auto-removal can cross a receiver-created bind
-        // mount. Hold the original inode and delegate all removal to core.
-        dir.setAutoRemove(false);
-        if(dir.isValid())root=::open(QFile::encodeName(dir.path()).constData(),O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    explicit DragLease(QString program):core(std::move(program)){initialize();}
+    DragLease(const DragLease&)=delete;
+    DragLease&operator=(const DragLease&)=delete;
+    DragLease(DragLease&&)=delete;
+    DragLease&operator=(DragLease&&)=delete;
+#ifdef MYFM_DRAG_LEASE_FIXTURE
+    // Compiled only by the synthetic standalone owner fixture.
+    DragLease(QString program,const std::function<bool(const QString&)>&beforeCreate)
+        :core(std::move(program)){initialize(beforeCreate);}
+#endif
+    QString path()const{return stagePath;}
+    QString filePath(const QString&name)const{return stagePath.isEmpty()?QString():QDir(stagePath).filePath(name);}
+    bool sameCreated(const struct stat&named)const{
+        return haveCreatedMeta&&S_ISDIR(named.st_mode)&&named.st_uid==::geteuid()&&!(named.st_mode&077)&&
+            named.st_dev==createdMeta.st_dev&&named.st_ino==createdMeta.st_ino&&named.st_mode==createdMeta.st_mode&&
+            named.st_ctim.tv_sec==createdMeta.st_ctim.tv_sec&&named.st_ctim.tv_nsec==createdMeta.st_ctim.tv_nsec&&
+            named.st_size==createdMeta.st_size;
     }
-    QString exportIdentity()const{
-        struct stat held{},named{};struct statfs fs{};
-        if(root<0||::fstat(root,&held)!=0||::lstat(QFile::encodeName(dir.path()).constData(),&named)!=0||
-           !S_ISDIR(named.st_mode)||named.st_uid!=::geteuid()||(named.st_mode&077)||
-           held.st_dev!=named.st_dev||held.st_ino!=named.st_ino||
-           (!ramRoot.isEmpty()&&(::fstatfs(root,&fs)!=0||fs.f_type!=TMPFS_MAGIC)))return {};
-        return QString("%1:%2").arg(qulonglong(held.st_dev)).arg(qulonglong(held.st_ino));
+    void rejectUnexported(){
+        // No recipient was given this root. Retire only the exact still
+        // empty leaf through the original parent; no recursive traversal
+        // or cleanup of a replacement. An uncertain residual consumes a
+        // bounded admission slot for this process.
+        cleanupAttempted=true;
+        if(preAdmissionResidual&&!stageLeaf.isEmpty()){
+            struct stat named{},held{};
+            if(::fstatat(parentRoot,stageLeaf.constData(),&named,AT_SYMLINK_NOFOLLOW)==0&&sameCreated(named)&&
+               (root<0||(::fstat(root,&held)==0&&sameCreated(held)))&&
+               ::unlinkat(parentRoot,stageLeaf.constData(),AT_REMOVEDIR)==0)preAdmissionResidual=false;
+        }
+        if(root>=0){::close(root);root=-1;}
+        stagePath.clear();stageLeaf.clear();
     }
-    QStringList cleanupArgs() const {
-        struct stat old{},now{};
-        if(root<0||::fstat(root,&old)!=0||::lstat(QFile::encodeName(dir.path()).constData(),&now)!=0
-           ||!S_ISDIR(now.st_mode)||old.st_dev!=now.st_dev||old.st_ino!=now.st_ino)return {};
-        const auto id=QString("%1:%2:%3:%4:%5:%6").arg(qulonglong(now.st_dev)).arg(qulonglong(now.st_ino))
-            .arg(qlonglong(now.st_ctim.tv_sec)).arg(qlonglong(now.st_ctim.tv_nsec)).arg(qulonglong(now.st_size)).arg(qulonglong(now.st_mode));
-        return {"batch","delete",QString::fromUtf8(QJsonDocument(QJsonArray{id}).toJson(QJsonDocument::Compact)),dir.path()};
+    void initialize(const std::function<bool(const QString&)>&beforeCreate={}){
+        if(!originalParentKnown()||(beforeCreate&&!beforeCreate(baseRoot)))return;
+        // mkdtemp atomically creates mode 0700. Use the pinned directory
+        // descriptor, never the mutable spelling, even if its parent was
+        // renamed after admission. Export only the actual canonical path.
+        QByteArray pattern="/proc/self/fd/"+QByteArray::number(parentRoot)+"/myfm-drag-XXXXXX";
+        if(!::mkdtemp(pattern.data()))return;
+        preAdmissionResidual=true;
+        stageLeaf=pattern.mid(pattern.lastIndexOf('/')+1);
+        stagePath=QDir(baseRoot).filePath(QString::fromLatin1(stageLeaf));
+        haveCreatedMeta=::fstatat(parentRoot,stageLeaf.constData(),&createdMeta,AT_SYMLINK_NOFOLLOW)==0;
+        root=::openat(parentRoot,stageLeaf.constData(),O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        struct stat named{},base{},held{};
+        if(root<0||::fstat(root,&held)!=0||!sameCreated(held)||!namedPrivate(named,base))rejectUnexported();
     }
-    // A detached cleanup helper may only retire the same private root via
-    // its original parent and exact metadata, never a replacement path.
-    QJsonObject retirementRecord()const{
-        if(retireDeadline<=0||exportIdentity().isEmpty())return {};
-        const QFileInfo info(dir.path());
-        const auto leaf=QFile::encodeName(info.fileName()),parentPath=QFile::encodeName(info.absolutePath());
-        const auto basePath=ramRoot.isEmpty()?QDir::tempPath():ramRoot;
-        if(!info.isAbsolute()||QFile::decodeName(leaf)!=info.fileName()||
-           QFile::decodeName(parentPath)!=info.absolutePath()||info.canonicalFilePath()!=dir.path()||
-           info.absolutePath()!=QDir::cleanPath(basePath))return {};
-        const int parent=::open(parentPath.constData(),O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-        if(parent<0)return {};
-        struct stat held{},named{},base{};
-        const bool baseKnown=::fstat(parent,&base)==0&&S_ISDIR(base.st_mode)&&
+    bool admitExport(){
+        struct stat named{},base{},held{};
+        if(!namedPrivate(named,base)||!sameCreated(named)||::fstat(root,&held)!=0||!sameCreated(held)){
+            if(preAdmissionResidual&&!cleanupAttempted)rejectUnexported();
+            return false;
+        }
+        preAdmissionResidual=false;return true;
+    }
+    bool basePrivacy(const struct stat&base)const{
+        return S_ISDIR(base.st_mode)&&
             ((base.st_uid==::geteuid()&&(base.st_mode&07777)==0700)||
              (ramRoot.isEmpty()&&base.st_uid==0&&(base.st_mode&07777)==01777));
+    }
+    bool originalParentKnown()const{
+        if(parentRoot<0||!QDir::isAbsolutePath(baseRoot)||QFileInfo(baseRoot).canonicalFilePath()!=baseRoot)return false;
+        const auto native=QFile::encodeName(baseRoot);struct stat held{},named{};struct statfs fs{};
+        return QFile::decodeName(native)==baseRoot&&::fstat(parentRoot,&held)==0&&::lstat(native.constData(),&named)==0&&
+            basePrivacy(held)&&basePrivacy(named)&&held.st_dev==named.st_dev&&held.st_ino==named.st_ino&&
+            (ramRoot.isEmpty()||(::fstatfs(parentRoot,&fs)==0&&fs.f_type==TMPFS_MAGIC));
+    }
+    // Use the same original held parent/root identity for export and all
+    // retirement routes. A root moved into a replacement parent with the
+    // original path is not authority to clean the replacement namespace.
+    bool namedPrivate(struct stat&named,struct stat&base)const{
+        if(stagePath.isEmpty()||root<0||parentRoot<0)return false;
+        const QFileInfo info(stagePath);
+        const auto leaf=QFile::encodeName(info.fileName()),parentPath=QFile::encodeName(info.absolutePath());
+        if(!info.isAbsolute()||leaf!=stageLeaf||QFile::decodeName(leaf)!=info.fileName()||
+           QFile::decodeName(parentPath)!=info.absolutePath()||info.canonicalFilePath()!=stagePath||
+           info.absolutePath()!=QDir::cleanPath(baseRoot))return false;
+        const int parent=::open(parentPath.constData(),O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(parent<0)return false;
+        struct stat held{},originalParent{};struct statfs fs{};
+        const bool baseKnown=::fstat(parent,&base)==0&&::fstat(parentRoot,&originalParent)==0&&
+            base.st_dev==originalParent.st_dev&&base.st_ino==originalParent.st_ino&&basePrivacy(base);
         const bool valid=baseKnown&&::fstat(root,&held)==0&&
             ::fstatat(parent,leaf.constData(),&named,AT_SYMLINK_NOFOLLOW)==0&&S_ISDIR(named.st_mode)&&
             named.st_uid==::geteuid()&&(named.st_mode&07777)==0700&&held.st_dev==named.st_dev&&
-            held.st_ino==named.st_ino&&base.st_dev==named.st_dev;
+            held.st_ino==named.st_ino&&base.st_dev==named.st_dev&&
+            (ramRoot.isEmpty()||(::fstatfs(root,&fs)==0&&fs.f_type==TMPFS_MAGIC));
         ::close(parent);
-        if(!valid)return {};
+        return valid;
+    }
+    QString exportIdentity()const{
+        struct stat named{},base{};
+        if(!namedPrivate(named,base))return {};
+        return QString("%1:%2").arg(qulonglong(named.st_dev)).arg(qulonglong(named.st_ino));
+    }
+    // Every cleanup (live timer, rejected/failed export, or source exit)
+    // delegates the bounded checked traversal to the same native helper.
+    QJsonObject retirementRecord(qint64 deadline=0)const{
+        if(deadline==0)deadline=retireDeadline;
+        struct stat named{},base{};
+        if(deadline<=0||!namedPrivate(named,base))return {};
         const auto identity=QString("%1:%2:%3:%4:%5:%6").arg(qulonglong(named.st_dev)).arg(qulonglong(named.st_ino))
             .arg(qlonglong(named.st_ctim.tv_sec)).arg(qlonglong(named.st_ctim.tv_nsec)).arg(qulonglong(named.st_size)).arg(qulonglong(named.st_mode));
         const auto parentIdentity=QString("%1:%2").arg(qulonglong(base.st_dev)).arg(qulonglong(base.st_ino));
-        return {{"path",dir.path()},{"identity",identity},{"parent",parentIdentity},{"deadline",QString::number(retireDeadline)}};
+        return {{"path",stagePath},{"identity",identity},{"parent",parentIdentity},{"deadline",QString::number(deadline)}};
+    }
+    QStringList cleanupArgs() const {
+        const auto deadline=retireDeadline>0?retireDeadline:monotonicMs();
+        const auto record=retirementRecord(deadline);if(record.isEmpty())return {};
+        return {"archive-retire-leases",QString::fromUtf8(QJsonDocument(QJsonArray{record}).toJson(QJsonDocument::Compact))};
     }
     bool cleanup(){
         cleanupAttempted=true;
         const auto args=cleanupArgs();if(args.isEmpty())return false;
-        QProcess process;process.setStandardOutputFile(QProcess::nullDevice());process.setStandardErrorFile(QProcess::nullDevice());
+        QProcess process;process.setWorkingDirectory(QStringLiteral("/"));
+        process.setStandardOutputFile(QProcess::nullDevice());process.setStandardErrorFile(QProcess::nullDevice());
         process.start(core,args);
         if(!process.waitForFinished(30000)){process.kill();process.waitForFinished(2000);return false;}
         return process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0;
@@ -316,11 +399,12 @@ struct DragLease {
         // are deliberately preserved rather than breaking a recipient.
         // Never retry a failed identity-checked cleanup.
         if(!cleanupAttempted&&!preserveOnDestroy){const auto args=cleanupArgs();if(!args.isEmpty()){
-            QProcess process;process.setProgram(core);process.setArguments(args);
+            QProcess process;process.setProgram(core);process.setArguments(args);process.setWorkingDirectory(QStringLiteral("/"));
             process.setStandardOutputFile(QProcess::nullDevice());process.setStandardErrorFile(QProcess::nullDevice());
             process.startDetached();
         }}
         if(root>=0)::close(root);
+        if(parentRoot>=0)::close(parentRoot);
     }
 };
 class DragLeases final : public QObject {
@@ -377,7 +461,10 @@ public:
         for(const auto&lease:retained){used+=lease->used;nodes+=lease->nodes;}
         if(used>=quota||nodes>=nodeQuota)return {};
         auto lease=std::make_shared<DragLease>(core);
-        if(!lease->dir.isValid()||lease->exportIdentity().isEmpty())return {};
+        if(!lease->admitExport()){
+            if(lease->preAdmissionResidual)++cleaningCount;
+            return {};
+        }
         lease->budget=quota-used;lease->nodeBudget=nodeQuota-nodes;
         preparing=true;return lease;
     }
@@ -556,7 +643,7 @@ class ArchiveDragJob final : public QObject {
         destinationIdentity=lease->exportIdentity();
         const auto rows=QJsonDocument::fromJson(payload).array();
         if(destinationIdentity.isEmpty()||rows.size()!=items.size()){finish("Archive export selection or directory changed");return;}
-        QStringList args{"archive-export-group",lease->dir.path(),QString::number(lease->budget),
+        QStringList args{"archive-export-group",lease->path(),QString::number(lease->budget),
             QString::number(lease->nodeBudget),destinationIdentity};
         for(const auto&row:rows)args<<QString::fromUtf8(QJsonDocument(row.toObject()).toJson(QJsonDocument::Compact));
         worker.start(core,args);
@@ -597,9 +684,9 @@ public:
                    (item.directory?!S_ISDIR(st.st_mode):!S_ISREG(st.st_mode))){
                     finish("Archive export changed before drag");return;
                 }
-                expectedNames.insert(item.name);urls.append(QUrl::fromLocalFile(lease->dir.filePath(item.name)));
+                expectedNames.insert(item.name);urls.append(QUrl::fromLocalFile(lease->filePath(item.name)));
             }
-            const auto entries=QDir(lease->dir.path()).entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden|QDir::System);
+            const auto entries=QDir(lease->path()).entryList(QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden|QDir::System);
             const QSet<QString> actualNames(entries.cbegin(),entries.cend());
             if(actualNames!=expectedNames||lease->exportIdentity()!=destinationIdentity){finish("Archive export directory changed before drag");return;}
             lease->used=bytes;lease->nodes=nodes;finish();

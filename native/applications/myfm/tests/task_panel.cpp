@@ -117,16 +117,77 @@ static int focusNotificationsFixture(QApplication&app,bool peer,bool secondInsta
  state();return app.exec();
 }
 
+// The child emits a finite buffered stdout burst only; no GUI/backend,
+// filesystem targets, or operation control protocol in that child.
+static constexpr int batchFixtureLines=1024;
+static int emitBatchFixture(bool partial){
+ QByteArray bytes;for(int i=0;i<batchFixtureLines;++i)bytes+="receipt "+QByteArray::number(i)+"\n";
+ if(partial)bytes+="unterminated receipt";
+ return std::fwrite(bytes.constData(),1,static_cast<size_t>(bytes.size()),stdout)==static_cast<size_t>(bytes.size())&&std::fflush(stdout)==0?0:9;
+}
+static int batchOutputDrainFixture(QApplication&app){
+ auto fail=[](int line){fprintf(stderr,"BATCH_OUTPUT_DRAIN FAIL line %d\n",line);return 1;};
+ #define PUMP_CHECK(test) do{if(!(test))return fail(__LINE__);}while(false)
+ for(int kind=0;kind<3;++kind){
+  // clean exit, unterminated final receipt, owner destroyed with queued data
+  const bool partial=kind==1,retire=kind==2;
+  QObject owner;OperationTasks tasks;
+  const auto task=tasks.begin("Synthetic Copy",{},batchFixtureLines,"items");
+  int records=0,terminal=0,lost=0,sentinel=-1;bool ordered=true,activeAtSentinel=false,incomplete=false;
+  QEventLoop loop;
+  // Destroy the process before captured fixture variables, even when a
+  // failed assertion returns with a still-running synthetic child.
+  auto worker=std::make_unique<QProcess>();
+  tasks.watchOwner(task,worker.get(),[&]{++lost;tasks.finish(task,false,"fixture owner retired");});
+  BatchOutputDrain::attach(worker.get(),&owner,[&](QByteArray line){
+   ordered&=line=="receipt "+QByteArray::number(records);++records;tasks.progress(task,records,batchFixtureLines,"items");
+   if(records==1)QMetaObject::invokeMethod(&owner,[&]{sentinel=records;activeAtSentinel=tasks.active();},Qt::QueuedConnection);
+  },[&](int code,QProcess::ExitStatus status,bool tail){
+   ++terminal;incomplete=tail;ordered&=code==0&&status==QProcess::NormalExit&&records==batchFixtureLines;
+   tasks.finish(task,!tail&&code==0&&status==QProcess::NormalExit,tail?"fixture incomplete receipt":QString());loop.quit();
+  });
+  worker->start(app.applicationFilePath(),QStringList{partial?"--emit-batch-partial":"--emit-batch-complete"});
+  PUMP_CHECK(worker->waitForStarted(1500)&&worker->waitForFinished(5000));
+  // The blocking wait emits real ready/finished signals without dispatching
+  // queued GUI work. A large pipe burst must leave an active pending drain.
+  PUMP_CHECK(records>0&&records<=BatchOutputDrain::linesPerTurn&&terminal==0&&tasks.active());
+  if(retire){
+   const int count=records;worker.reset();app.processEvents();
+   PUMP_CHECK(records==count&&terminal==0&&lost==1&&!tasks.active()&&tasks.row(task)->state==OperationTasks::State::Failed);
+   continue;
+  }
+  QTimer deadline;deadline.setSingleShot(true);QObject::connect(&deadline,&QTimer::timeout,&loop,&QEventLoop::quit);deadline.start(3000);loop.exec();
+  PUMP_CHECK(ordered&&records==batchFixtureLines&&terminal==1&&lost==0&&sentinel>0&&sentinel<batchFixtureLines&&activeAtSentinel&&incomplete==partial&&!tasks.active());
+  PUMP_CHECK(tasks.row(task)->state==(partial?OperationTasks::State::Failed:OperationTasks::State::Completed));
+  worker.reset();app.processEvents();PUMP_CHECK(terminal==1&&lost==0);
+ }
+ // FailedToStart retains the existing independent error receipt path;
+ // no stdout, spurious normal terminal or owner-loss callback may run.
+ {QObject owner;OperationTasks tasks;const auto task=tasks.begin("Synthetic failed start");int terminal=0,lost=0,lines=0,failed=0;
+  auto worker=std::make_unique<QProcess>();
+  tasks.watchOwner(task,worker.get(),[&]{++lost;tasks.finish(task,false);});
+  BatchOutputDrain::attach(worker.get(),&owner,[&](QByteArray){++lines;},[&](int,QProcess::ExitStatus,bool){++terminal;});
+  QObject::connect(worker.get(),&QProcess::errorOccurred,&owner,[&](QProcess::ProcessError e){if(e==QProcess::FailedToStart){++failed;tasks.finish(task,false,"fixture failed start");}});
+  worker->start("/nonexistent/private-myfm-batch-pump-worker",QStringList{});PUMP_CHECK(!worker->waitForStarted(1500));app.processEvents();worker.reset();app.processEvents();
+  PUMP_CHECK(failed==1&&terminal==0&&lost==0&&lines==0&&!tasks.active()&&tasks.row(task)->state==OperationTasks::State::Failed);
+ }
+ #undef PUMP_CHECK
+ fprintf(stderr,"BATCH_OUTPUT_DRAIN PASS actual buffered ordered QProcess receipts, queued GUI sentinel, deferred terminal, incomplete tail, owner retirement and failed start\n");return 0;
+}
+
 // Private Qt test with no real file operations and an injected notification
 // sink. A harmless cat process captures control protocol bytes. No host
 // notification service, clipboard, device, or user filesystem access.
 int main(int argc,char**argv){
+ if(argc==2&&QByteArray(argv[1])=="--emit-batch-complete")return emitBatchFixture(false);
+ if(argc==2&&QByteArray(argv[1])=="--emit-batch-partial")return emitBatchFixture(true);
  // Ordinary panel checks deliberately exercise the disconnected fallback.
  bool focusFixture=false;for(int i=1;i<argc;++i)if(QByteArray(argv[i]).startsWith("--focus-"))focusFixture=true;
  if(!focusFixture)qputenv("DBUS_SESSION_BUS_ADDRESS","unix:path=/dev/null/myfm-test-no-bus");
  QApplication app(argc,argv);
  if(app.arguments().contains("--focus-close-notification"))return closingNotificationFixture(app);
  if(focusFixture)return focusNotificationsFixture(app,app.arguments().contains("--focus-peer"),app.arguments().contains("--focus-other-myfm"));
+ const int pumpResult=batchOutputDrainFixture(app);if(pumpResult||app.arguments().contains("--batch-output-test"))return pumpResult;
  QMainWindow window;
  auto*toolbar=window.addToolBar("Navigation");
  OperationTasks tasks;
@@ -260,7 +321,7 @@ int main(int argc,char**argv){
  CHECK(ioText.contains("process I/O")&&ioText.contains("total unknown")&&unknownBar->maximum()==0);
  tasks.transferIo(unknown,"0123 456");tasks.transferIo(unknown,"123 456 extra");
  CHECK(tasks.row(unknown)->activity==ioText&&tasks.row(unknown)->done==0&&tasks.row(unknown)->total==0);
- // A clean-up phase is only possible for the admitted single-copy
+ // A clean-up phase is only possible for an admitted current-copy
  // scope, disables controls without inventing a terminal receipt, and
  // rejects late I/O samples.
  tasks.transferPhase(unknown,"retiring-copy",true,false);
@@ -275,12 +336,32 @@ int main(int argc,char**argv){
  CHECK(!tasks.active()&&button->accessibleName()=="Tasks"&&tasks.row(unknown)->activity.isEmpty()&&tasks.row(unknown)->state==OperationTasks::State::Completed);
  button->menu()->popup(button->mapToGlobal(QPoint(0,button->height())));app.processEvents();
  unknownRow=getRow(unknown);CHECK(unknownRow&&!unknownRow->findChild<QProgressBar*>("taskProgress")->isVisible());
- // Multiple items retain their completed-item count when the current
- // item's byte total is unknown.
+ // Multiple items retain their processed-item count when the current
+ // item's byte total is unknown. Each staged item has an explicit scope.
  const auto multi=tasks.begin("Copy files",{},3,"items",&worker,true);
  tasks.progress(multi,1,3,"items");tasks.transferPhase(multi,"copy-unknown",false,false);tasks.transferIo(multi,"123 456");
  CHECK(tasks.row(multi)->done==1&&tasks.row(multi)->total==3);
+ tasks.currentCopyScope(multi);tasks.transferPhase(multi,"retiring-copy",false,false);
+ CHECK(tasks.row(multi)->currentCopyControl&&tasks.row(multi)->activity=="Cleaning up private copy"&&
+       !tasks.row(multi)->canPause&&!tasks.row(multi)->canCancel&&tasks.row(multi)->done==1&&tasks.row(multi)->total==3);
+ tasks.transferIo(multi,"999 999");CHECK(tasks.row(multi)->activity=="Cleaning up private copy");
+ tasks.transferPhase(multi,"finalizing",false,false);tasks.progress(multi,2,3,"items");
+ tasks.copyItemBoundary(multi,true);
+ CHECK(!tasks.row(multi)->currentCopyControl&&tasks.row(multi)->canPause&&tasks.row(multi)->canCancel&&tasks.row(multi)->done==2);
+ tasks.transferPhase(multi,"copy-known",false,false);tasks.currentCopyScope(multi);
+ CHECK(tasks.row(multi)->currentCopyControl&&tasks.row(multi)->canPause&&tasks.row(multi)->canCancel);
+ tasks.transferPhase(multi,"finalizing",false,false);tasks.copyItemBoundary(multi,false);
+ CHECK(!tasks.row(multi)->currentCopyControl&&!tasks.row(multi)->canPause&&!tasks.row(multi)->canCancel&&tasks.row(multi)->copyScopeFinal);
+ tasks.currentCopyScope(multi);tasks.copyItemBoundary(multi,true);tasks.pause(multi);tasks.cancel(multi);
+ CHECK(tasks.row(multi)->copyScopeFinal&&!tasks.row(multi)->currentCopyControl&&!tasks.row(multi)->canPause&&
+       !tasks.row(multi)->canCancel&&tasks.row(multi)->controlEpoch==0&&tasks.row(multi)->state==OperationTasks::State::Running);
  finish(multi,false,"Synthetic boundary stop");
+ const auto multiCancelled=tasks.begin("Copy files",{},3,"items",&worker,true);
+ tasks.progress(multiCancelled,1,3,"items");tasks.currentCopyScope(multiCancelled);tasks.cancel(multiCancelled);
+ tasks.transferPhase(multiCancelled,"retiring-copy",false,false);
+ CHECK(tasks.row(multiCancelled)->done==1&&tasks.row(multiCancelled)->total==3&&tasks.row(multiCancelled)->state==OperationTasks::State::Cancelling);
+ tasks.acknowledge(multiCancelled,"cancelled 1");finish(multiCancelled,true);
+ CHECK(tasks.row(multiCancelled)->state==OperationTasks::State::Cancelled&&tasks.row(multiCancelled)->done==1&&tasks.row(multiCancelled)->total==3);
  // A destroyed worker owner without terminal receipt retires the row
  // once as Failed. Destruction after a real finish is a no-op.
  int ownerLosses=0;auto*lostWorker=new QProcess;
