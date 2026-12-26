@@ -38,7 +38,7 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
     private var bound = false
     private var key: Any? = null
     private var consumed = false
-    private var actionInFlight = false
+    private var actionInFlight: Any? = null
     private var revision = 0L
     private var dismissAction: (() -> Unit)? = null
     final override val acceptsNativeInput get() = !consumed
@@ -55,7 +55,7 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
             bound = true
             this.key = key
             consumed = false
-            actionInFlight = false
+            actionInFlight = null
             revision++
         }
         // Publish the new binding before invoking any child cancellation.
@@ -71,17 +71,19 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
      * a failed owner action or lose the user's remaining dismiss option. */
     fun runNoticeAction(action: () -> Unit): Boolean {
         if (!presentAndAdmitted()) return false
-        val accepted = revision
-        actionInFlight = true
+        val accepted = Any()
+        actionInFlight = accepted
         try { action() } finally {
-            if (revision == accepted) actionInFlight = false
+            // Same-notice disable/re-enable can change the input revision
+            // while Undo is running. Only a new action/owner supersedes its token.
+            if (actionInFlight === accepted) actionInFlight = null
         }
         return true
     }
 
     private fun presentAndAdmitted(): Boolean =
         isEnabled && isShown && isAttachedToWindow && hasWindowFocus() && acceptsNativeInput() &&
-            !consumed && !actionInFlight
+            !consumed && actionInFlight == null
 
     private fun canSwipe() = dismissAction != null && presentAndAdmitted()
     private fun dismiss(): Boolean {

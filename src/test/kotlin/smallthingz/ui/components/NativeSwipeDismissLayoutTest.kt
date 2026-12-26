@@ -58,6 +58,19 @@ class NativeSwipeDismissLayoutTest {
         assertEquals(1, dismiss)
     }
 
+    @Test fun declinedOwnerMayDisableAndReenableSameNoticeDuringAction() = fixture { view, _ ->
+        var dismissed = 0
+        view.bindDismissal("same") { dismissed++ }
+        assertTrue(view.runNoticeAction {
+            view.bindDismissal("same", null)
+            view.bindDismissal("same") { dismissed++ }
+            assertFalse(view.runNoticeAction { error("nested action") })
+            assertFalse(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, null))
+        })
+        assertTrue(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_DISMISS, null))
+        assertEquals(1, dismissed)
+    }
+
     @Test fun replacementAndCancelRetireHeldPressWithoutTouchingNewNotice() = fixture { view, action ->
         var first = 0
         var second = 0
