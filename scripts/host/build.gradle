@@ -1,0 +1,58 @@
+plugins { id 'java' }
+repositories { mavenCentral(); google() }
+configurations { compiler; libs; api35; api36 }
+dependencies {
+ compiler 'org.jetbrains.kotlin:kotlin-compiler-embeddable:2.3.0'
+ libs 'org.jetbrains.kotlin:kotlin-stdlib:2.3.0'
+ libs 'org.robolectric:android-all:15-robolectric-12650502'
+ libs 'org.robolectric:robolectric:4.16.1'
+ libs 'junit:junit:4.13.2'
+ api35 'org.robolectric:android-all-instrumented:15-robolectric-13954326-i7@jar'
+ api36 'org.robolectric:android-all-instrumented:16-robolectric-13921718-i7@jar'
+}
+dependencyLocking { lockAllConfigurations() }
+tasks.register('warm') {
+ doLast { ['compiler','libs','api35','api36'].each { configurations[it].resolve() } }
+}
+
+def sources = file('sources.txt').readLines().collect { file("../../$it") }
+def classesDir = file('build/host-classes')
+def jars = providers.provider {
+    configurations.libs.files.collect { f ->
+        f.name.endsWith('.aar') ? zipTree(f).matching { include 'classes.jar' }.singleFile : f
+    }
+}
+tasks.register('hostCompile', JavaExec) {
+    inputs.files(sources)
+    inputs.files(jars)
+    outputs.dir(classesDir)
+    classpath = configurations.compiler
+    mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
+    doFirst {
+        delete classesDir
+        args '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-jvm-default=no-compatibility',
+             '-classpath', files(jars).asPath, '-d', classesDir
+        args sources
+    }
+}
+def sdkDir = file('build/instrumented')
+tasks.register('sdkJars', Sync) {
+    from configurations.api35, configurations.api36
+    into sdkDir
+}
+test {
+    dependsOn 'hostCompile', 'sdkJars'
+    testClassesDirs = files(classesDir)
+    classpath = files(classesDir, jars)
+    useJUnit()
+    maxHeapSize = '2g'
+    systemProperty 'robolectric.offline', 'true'
+    systemProperty 'robolectric.dependency.dir', sdkDir.absolutePath
+    testLogging { events 'passed', 'failed'; exceptionFormat 'full' }
+}
+
+if (gradle.gradleVersion != '9.7.1' || JavaVersion.current() != JavaVersion.VERSION_21) {
+    throw new GradleException('Host qualification requires Gradle 9.7.1 and JDK 21')
+}
+['compiler','libs','api35','api36'].each { configurations[it].resolutionStrategy.activateDependencyLocking() }
+dependencyLocking { lockMode = LockMode.STRICT }

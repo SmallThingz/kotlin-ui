@@ -1,0 +1,1920 @@
+#pragma once
+namespace {
+constexpr int margin = 0;
+constexpr int maxCols = 512;
+constexpr int maxRows = 256;
+constexpr int maxPasteBytes = 64 * 1024;
+constexpr QRgb background = 0xff000000;
+
+
+std::array<uint64_t,2> clipboardSerial{};
+void setClipboardText(QClipboard::Mode mode,QString text,uint64_t serial){
+    const size_t slot=mode==QClipboard::Selection?1:0;
+    if(serial<=clipboardSerial[slot])return;
+    clipboardSerial[slot]=serial;
+    QApplication::clipboard()->setText(std::move(text),mode);
+}
+QColor rgb(uint32_t value) { return QColor::fromRgb(value & 0xffffffu); }
+struct SessionDeleter {
+    void operator()(MytermSession *session) const { myterm_free(session); }
+};
+using Session = std::unique_ptr<MytermSession, SessionDeleter>;
+struct GraphemeViewport {
+    MytermGraphemes *store=nullptr;
+    GraphemeViewport()=default;
+    GraphemeViewport(const GraphemeViewport&)=delete;
+    GraphemeViewport&operator=(const GraphemeViewport&)=delete;
+    ~GraphemeViewport(){reset();}
+    void reset(){myterm_graphemes_free(store);store=nullptr;}
+};
+struct FrozenPreview {
+    MytermSnapshot meta{};
+    // Only through the last non-default blank on each row. The shared
+    // overview scratch decodes this on repaint; no per-pane pixel surface.
+    std::vector<MytermCell> cells;
+    std::vector<uint32_t> rowOffsets;
+    GraphemeViewport graphemes;
+    bool omitted=false;
+};
+
+
+#include "terminal_glyphs.inc"
+
+// Shared weak cache of font style configurations, no pane-owned atlas.
+struct FontSet {
+    QFont normal, styles[4];
+    int cellWidth, cellHeight, baseline;
+    uint32_t horizontalBleed = 2;
+};
+using FontCache = QHash<QString, std::weak_ptr<const FontSet>>;
+FontCache &fontCache() { static FontCache cache; return cache; }
+void pruneFontSets() {
+    auto &cache = fontCache();
+    for (auto it = cache.begin(); it != cache.end();) {
+        if (it.value().expired()) it = cache.erase(it);
+        else ++it;
+    }
+}
+std::shared_ptr<const FontSet> sharedFonts(int points, const QPaintDevice *device) {
+    QFont normal = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    if (QFontDatabase::families().contains(QStringLiteral("JetBrains Mono"))) normal.setFamily(QStringLiteral("JetBrains Mono"));
+    normal.setStyleHint(QFont::Monospace);
+    normal.setFixedPitch(true);
+    normal.setKerning(false);
+    // Ghostty's Linux default is 12pt. Match its widest visible ASCII
+    // advance and line-height rounding. Stretch the glyph itself, not only
+    // its advance, for the workstation's compact 93% Kitty preference.
+    normal.setPointSize(points);
+    normal.setStretch(93);
+    const QString key = normal.key() + QStringLiteral("|%1/%2/%3")
+        .arg(device->logicalDpiX()).arg(device->logicalDpiY()).arg(device->devicePixelRatioF(), 0, 'g', 10);
+    pruneFontSets();
+    auto &cache = fontCache();
+    if (auto existing = cache.value(key).lock()) return existing;
+    auto set = std::make_shared<FontSet>();
+    set->normal = normal;
+    const QFontMetricsF metrics(normal, device);
+    qreal maxAdvance=0;
+    for(int ch=32;ch<127;++ch)maxAdvance=std::max(maxAdvance,metrics.horizontalAdvance(QChar(ch)));
+    set->cellWidth=std::max(1,qRound(maxAdvance));
+    set->cellHeight=std::max(1,qRound(metrics.ascent()+metrics.descent()+metrics.leading()));
+    set->baseline=qRound(metrics.ascent()+metrics.leading()/2+(set->cellHeight-metrics.height()-metrics.leading())/2);
+    for (int i = 0; i < 4; ++i) {
+        QFont &font = set->styles[i];
+        font = normal;
+        font.setBold(i & 1);
+        font.setItalic(i & 2);
+        const qreal advance = QFontMetricsF(font, device).horizontalAdvance(QLatin1Char('M'));
+        font.setLetterSpacing(QFont::AbsoluteSpacing, set->cellWidth - advance);
+        // Fixed-pitch ASCII shaping stays anchored to the full run below.
+        // If a font substitution is not fixed pitch, keep full-row text work
+        // rather than assume bounded lateral ink on the fallback face.
+        if (!QFontInfo(font).fixedPitch()) set->horizontalBleed = maxCols;
+        else {
+            const QFontMetricsF styled(font,device);
+            qreal maxDrift=0,maxOverhang=0;
+            for(int c=32;c<127;++c) {
+                const QRectF ink=styled.boundingRect(QChar(c));
+                maxOverhang=std::max({maxOverhang,-ink.left(),ink.right()-set->cellWidth});
+                maxDrift=std::max(maxDrift,std::abs(styled.horizontalAdvance(QChar(c))-set->cellWidth));
+            }
+            // Per-glyph fractional advance can accumulate over an entire run.
+            set->horizontalBleed=std::max(set->horizontalBleed,uint32_t(std::clamp(
+                std::ceil((maxOverhang+maxDrift*maxCols)/set->cellWidth)+1.,2.,double(maxCols))));
+        }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+        // Honor JetBrains Mono’s default ligature features.
+#endif
+    }
+    cache.insert(key, set);
+    return set;
+}
+
+
+// Exceptional post-reap resize failure: publish the actual complete grid
+// and exit status, never overlay the footer on text. A later real readiness
+// edge permits one additional attempt, not a timer or perpetual retry.
+struct ExitFooterRetry {
+    bool pending=false,ready=false;
+    constexpr void readiness(){if(pending)ready=true;}
+    constexpr bool admitted()const{return pending&&ready;}
+    constexpr void clear(){pending=false;ready=false;}
+    constexpr void complete(bool firstExit,bool retried,bool exact){
+        if(firstExit){pending=!exact;ready=false;}
+        else if(retried||exact)clear();
+    }
+};
+static_assert([]{
+    ExitFooterRetry p;
+    p.complete(true,false,false); // synthetic resize failure
+    if(p.admitted())return false; // no retry from the same receipt
+    p.readiness();
+    if(!p.admitted())return false;
+    p.complete(false,true,false); // second failure consumes the one retry
+    p.readiness();
+    if(p.admitted())return false;
+    p.complete(true,false,false); // independent first-exit admission
+    p.complete(false,false,true); // changed geometry already succeeded
+    p.readiness();
+    return !p.admitted();
+}());
+
+class TerminalView final : public QWidget {
+    struct PaintWork { size_t bgCells=0, fgCells=0, grayPixels=0; };
+public:
+    explicit TerminalView(const QByteArray &cwd, const QByteArray &shell,
+                          unsigned history, unsigned fontSize, QWidget *parent = nullptr)
+        : QWidget(parent), session_(myterm_new(80, 24, history,
+                    cwd.isEmpty() ? nullptr : cwd.constData(),
+                    shell.isEmpty() ? nullptr : shell.constData())) {
+        setFocusPolicy(Qt::StrongFocus);
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        setAttribute(Qt::WA_InputMethodEnabled);
+        setMouseTracking(true);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        fontSize_ = static_cast<int>(fontSize);
+        updateMetrics();
+        if (!session_) {
+            error_ = QString::fromUtf8(myterm_last_error());
+            if (error_.isEmpty()) error_ = QStringLiteral("Unable to open terminal session");
+            return;
+        }
+
+        myterm_set_render_interest(session_.get(),false);
+        myterm_pane_clipboard_primary(session_.get(),QApplication::clipboard()->supportsSelection());
+        const int fd = myterm_fd(session_.get());
+        if (fd >= 0) {
+            notifier_ = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+            connect(notifier_, &QSocketNotifier::activated, this, [this] {
+                if(retired_)return;
+                // Drain the edge even for hidden panes. Hidden panes retain the
+                // terminal model/PTY, but allocate no UI grid.
+                myterm_drain(session_.get());
+                dispatchNotices();dispatchClipboard();dispatchTitle();
+                // This atomic getter does not inspect output or poll /proc.
+                // One final worker readiness edge announces child retirement.
+                if(!clipboardRetirementReported_&&!clipboardShell()){
+                    clipboardRetirementReported_=true;
+                    if(clipboardRetired_)clipboardRetired_();
+                }
+                // Clipboard authority may be unavailable while a worker is
+                // live. Only the separately published exit admits fallback.
+                if(!renderExitReported_&&myterm_worker_exited(session_.get())){
+                    renderExitReported_=true;
+                    armReleasedWorkerCacheRetry();
+                }
+                snapshotDirty_=true;exitFooterRetry_.readiness();
+                if(visualSuspended_)return;
+                if(isVisible()){
+                    if(refreshCallback_)refreshCallback_();
+                    else deferRefresh();
+                }else if(previewChanged_)previewChanged_();
+            });
+        } else {
+            error_ = QStringLiteral("Terminal readiness descriptor unavailable");
+        }
+    }
+
+    ~TerminalView() override {
+        if (notifier_) notifier_->setEnabled(false);
+    }
+
+    QSize sizeHint() const override { return {80 * cellWidth_ + 2 * margin, 24 * cellHeight_ + 2 * margin}; }
+    QSize minimumSizeHint() const override { return terminalPaneMinimumHint(); }
+
+    // Logical lifetime ends synchronously when the Rust model removes the
+    // pane. QObject/session destruction is deferred until the current event
+    // returns, but queued input and notifier work must not survive retirement.
+    void retire() {
+        if(retired_)return;
+        retired_=true;
+        selectionScrollTimer_.stop();hideScrollThumb();
+        if(notifier_)notifier_->setEnabled(false);
+        // Do not acquire the terminal mutex or wait for the PTY child on
+        // logical retirement. The worker owns its backend and cleanup.
+        if(session_){myterm_set_render_interest(session_.get(),false);myterm_stop(session_.get());}
+        snapshotDirty_=false;
+        graphemes_.reset();livePreview_=false;
+        std::vector<MytermCell>().swap(cells_);fontSet_.reset();
+        if(contextMenu_)contextMenu_->close();
+    }
+    bool retired() const{return retired_;}
+    uint32_t closeRisk() const{return retired_||!session_?MYTERM_CLOSE_SAFE:myterm_close_risk(session_.get());}
+    uint32_t clipboardShell() const{return retired_?0:myterm_clipboard_shell(session_.get());}
+    int openClipboardLease() const{return retired_?-1:myterm_publish_clipboard_pane(session_.get());}
+    void setClipboardRetiredCallback(std::function<void()> cb){clipboardRetired_=std::move(cb);}
+    void setOpenContextMenu(QMenu *menu){contextMenu_=menu;}
+    bool ready() const { return !retired_ && session_ != nullptr && error_.isEmpty(); }
+    bool exited() const { return meta_.exited != 0; }
+    uint32_t exitCode() const { return meta_.exit_code; }
+    void setExitCallback(std::function<void()> cb) {exitCallback_=std::move(cb);}
+    const FontSet *fontIdentity() const {return fontSet_.get();}
+    std::shared_ptr<const FontSet> fontLease() const {return fontSet_;}
+    void reportFont() const {if(fontSet_)fprintf(stderr,"MyTerm font %s %dpt, grid %dx%d, DPI %d\n",QFontInfo(fontSet_->normal).family().toUtf8().constData(),fontSize_,cellWidth_,cellHeight_,logicalDpiY());}
+    void setPaneId(uint32_t id){paneId_=id;}
+    uint32_t paneId() const{return paneId_;}
+    void setFocusCallback(std::function<void()> cb){focusCallback_=std::move(cb);}
+    void setTitleCallback(std::function<void()> cb){titleCallback_=std::move(cb);}
+    const QString &terminalTitle()const{return terminalTitle_;}
+    void dispatchTitle(){
+        if(retired_||!session_)return;
+        std::array<uint8_t,256> buf;const int n=myterm_pane_take_title(session_.get(),buf.data(),buf.size());
+        if(n<0)return;terminalTitle_=QString::fromUtf8(reinterpret_cast<const char*>(buf.data()),n);if(titleCallback_)titleCallback_();
+    }
+    void setFontCallback(std::function<void(int)> cb){fontCallback_=std::move(cb);}
+    void setZoomCallback(std::function<void()> cb) {zoomCallback_=std::move(cb);}
+    void setGroupCallback(std::function<void(int)> cb){groupCallback_=std::move(cb);}
+    void setNoticeCallback(std::function<void(const QString&,const QString&)> cb){noticeCallback_=std::move(cb);}
+    void dispatchNotices() {
+        if(retired_)return;
+        MytermNotice notice{};
+        while(session_ && myterm_pane_take_notice(session_.get(), &notice)) {
+            QString title=QString::fromUtf8(reinterpret_cast<const char*>(notice.title),notice.title_len);
+            QString body=QString::fromUtf8(reinterpret_cast<const char*>(notice.body),notice.body_len);
+            if(noticeCallback_)noticeCallback_(title,body);
+        }
+    }
+    void dispatchClipboard(){
+        if(retired_||!session_)return;
+        uint32_t location;uint64_t serial;MytermOwnedBytes bytes{};
+        for(int i=0;i<2&&myterm_pane_take_clipboard(session_.get(),&location,&serial,&bytes);++i){
+            if(location&&!QApplication::clipboard()->supportsSelection()){myterm_ui_bytes_free(bytes);continue;}
+            const auto mode=location?QClipboard::Selection:QClipboard::Clipboard;
+            const QString text=bytes.len?QString::fromUtf8(reinterpret_cast<const char*>(bytes.ptr),qsizetype(bytes.len)):QString();
+            myterm_ui_bytes_free(bytes);setClipboardText(mode,text,serial);
+        }
+    }
+    void setDamageCallback(std::function<void(const QRegion &)> cb) {damageCallback_=std::move(cb);}
+    void setPreviewCallback(std::function<void()> cb){previewChanged_=std::move(cb);}
+    void setRefreshCallback(std::function<void()> cb){refreshCallback_=std::move(cb);}
+    void requestRenderRelease(){
+        if(retired_||!session_)return;
+        releaseToken_=myterm_release_render_cache(session_.get());
+        armReleasedWorkerCacheRetry();
+    }
+    void armReleasedWorkerCacheRetry(int remaining=12){
+        if(!releaseToken_||releaseRetryToken_==releaseToken_||retired_||!session_||!myterm_worker_exited(session_.get())||remaining<=0)return;
+        if(isVisible()&&!visualSuspended_)return;
+        const auto token=releaseToken_;
+        releaseRetryToken_=token;
+        QTimer::singleShot(25,this,[this,token,remaining]{
+            if(releaseRetryToken_==token)releaseRetryToken_=0;
+            if(retired_||!session_||releaseToken_!=token||(isVisible()&&!visualSuspended_))return;
+            if(myterm_retry_render_cache_release(session_.get(),token))releaseToken_=0;
+            else armReleasedWorkerCacheRetry(remaining-1);
+        });
+    }
+    void refreshPending(){if(!retired_&&!visualSuspended_&&isVisible()&&snapshotDirty_)refresh(true,true);}
+    void deferRefresh(){
+        if(snapshotQueued_||visualSuspended_||retired_)return;
+        snapshotQueued_=true;QTimer::singleShot(0,this,[this]{snapshotQueued_=false;refreshPending();});
+    }
+    bool visualSuspended()const{return visualSuspended_;}
+    void setLivePreview(bool live){
+        if(livePreview_==live)return;livePreview_=live;
+        if(session_)myterm_set_render_interest(session_.get(),!retired_&&!visualSuspended_&&(isVisible()||live));
+        if(!live&&session_&&!isVisible())requestRenderRelease();
+    }
+    size_t visualCells()const{return cells_.size();}
+    bool visualHasImages()const{return meta_.has_images!=0;}
+    void setVisualSuspended(bool suspended){
+        if(visualSuspended_==suspended||retired_)return;
+        visualSuspended_=suspended;
+        if(session_)myterm_set_render_interest(session_.get(),!suspended&&(isVisible()||livePreview_));
+        if(suspended){
+            finishMouseGesture();selectionScrollTimer_.stop();hideScrollThumb();
+            // Keep logical selection and PTY state. Only release GUI data.
+            std::vector<MytermCell>().swap(cells_);graphemes_.reset();fontSet_.reset();
+            pruneFontSets();imageRevision_=0;snapshotDirty_=true;
+            if(session_)requestRenderRelease();
+        }else if(isVisible()){
+            updateMetrics();resizeModel();refresh();schedulePaint();
+        }
+    }
+    int previewFontSize()const{return fontSize_;}
+    bool capturePreview(MytermSnapshot &meta,std::vector<MytermCell> &scratch,GraphemeViewport &graphemes){
+        if(retired_||visualSuspended_||!session_)return false;
+        size_t n=myterm_snapshot_graphemes(session_.get(),scratch.data(),scratch.size(),&meta,&graphemes.store);
+        if(n>size_t(maxCols)*maxRows||!n)return false;
+        if(n>scratch.size()){scratch.resize(n);n=myterm_snapshot_graphemes(session_.get(),scratch.data(),scratch.size(),&meta,&graphemes.store);}
+        if(n>scratch.size()||n!=size_t(meta.cols)*meta.rows||!meta.cols||!meta.rows){if(!isVisible())requestRenderRelease();return false;}
+        scratch.resize(n);
+        return true;
+    }
+    bool freezePreview(FrozenPreview &snapshot,std::vector<MytermCell> &scratch,size_t budget){
+        const bool ok=capturePreview(snapshot.meta,scratch,snapshot.graphemes);
+        if(session_&&!isVisible())requestRenderRelease();
+        if(!ok)return false;
+        const auto cols=snapshot.meta.cols,rows=snapshot.meta.rows;
+        snapshot.rowOffsets.resize(size_t(rows)+1);
+        size_t used=0;
+        const auto blank=[&](const MytermCell &c){return !c.ch&&!c.combining[0]&&!c.combining[1]&&
+            c.bg==snapshot.meta.default_bg&&c.flags==MYTERM_DEFAULT_BG;};
+        for(size_t y=0;y<rows;++y){
+            size_t n=cols;const auto *row=scratch.data()+y*cols;
+            while(n&&blank(row[n-1]))--n;
+            used+=n;snapshot.rowOffsets[y+1]=uint32_t(used);
+        }
+        // Bound pathological all-colored grids; never retain huge inactive
+        // previews indefinitely. Ordinary blank-heavy viewports use very
+        // little metadata. Keep a stable placeholder if budget exhausted.
+        if(used*sizeof(MytermCell)+snapshot.rowOffsets.size()*sizeof(uint32_t)+myterm_graphemes_bytes(snapshot.graphemes.store)>budget){
+            snapshot.rowOffsets.clear();snapshot.rowOffsets.shrink_to_fit();snapshot.graphemes.reset();snapshot.omitted=true;
+            return true;
+        }
+        snapshot.cells.resize(used);
+        for(size_t y=0;y<rows;++y){
+            const auto first=snapshot.rowOffsets[y],last=snapshot.rowOffsets[y+1];
+            if(last>first)std::copy_n(scratch.data()+y*cols,last-first,snapshot.cells.data()+first);
+        }
+        return true;
+    }
+#include "terminal_preview.inc"
+    void schedulePaint(const QRegion &damage) {
+        if(retired_||visualSuspended_||damage.isEmpty())return;
+        if(damageCallback_)damageCallback_(damage);else update(damage);
+    }
+    void schedulePaint() {schedulePaint(QRegion(rect()));}
+    QByteArray currentDirectory() const {
+        if(retired_)return {};
+        QByteArray path(4096, Qt::Uninitialized);
+        size_t len = myterm_cwd(session_.get(), reinterpret_cast<uint8_t *>(path.data()), size_t(path.size()));
+        if (!len || len > size_t(path.size())) return {};
+        path.resize(qsizetype(len)); return path;
+    }
+    bool verifyAppMouseRouting() {
+        // A real PTY consumer enables OpenCode-style tracking and prints the
+        // exact bytes it received. No hook substitutes for the GUI dispatcher.
+        if(!sendInput("stty -echo -icanon min 0 time 10; printf '\\033[?1003h\\033[?1006h\\033]22;pointer\\007%s%s\\n' MYTERM_MOUSE_ READY; dd bs=1 status=none | od -An -tx1 -v; stty sane; printf '\\033[?1003l\\033[?1006l\\033]22;\\007%s%s\\n' MYTERM_MOUSE_ DONE\n"))return false;
+        auto waitFor=[&](QStringView marker,int ms){QElapsedTimer t;t.start();while(t.elapsed()<ms){QApplication::processEvents();repaint();if(visibleText().contains(marker))return true;QThread::msleep(5);}return false;};
+        if(!waitFor(u"MYTERM_MOUSE_READY",2000) || !(meta_.mode & MYTERM_MOUSE_MOTION) || meta_.mouse_shape!=3){fprintf(stderr,"mouse fixture not ready: mode=%u shape=%u cursor=%d\n",meta_.mode,meta_.mouse_shape,int(cursor().shape()));return false;}
+        updatePointer(Qt::NoModifier);if(cursor().shape()!=Qt::PointingHandCursor)return false;
+        const auto point=[&](int x,int y){return QPointF(x*cellWidth_+1,y*cellHeight_+1);};
+        const auto mouse=[&](QEvent::Type type,int x,int y,Qt::MouseButton button,Qt::MouseButtons buttons,Qt::KeyboardModifiers mods=Qt::NoModifier){
+            const auto at=point(x,y);QMouseEvent e(type,at,mapToGlobal(at.toPoint()),button,buttons,mods);QApplication::sendEvent(this,&e);
+        };
+        QByteArray want;
+        const auto seq=[&](int code,int x,int y,bool release=false){want+="\x1b[<"+QByteArray::number(code)+';'+QByteArray::number(x+1)+';'+QByteArray::number(y+1)+(release?'m':'M');};
+        // Hover/dedup, app right click despite Ctrl, and a context event after
+        // modifiers change. It must never open the terminal's own menu.
+        mouse(QEvent::MouseMove,4,5,Qt::NoButton,Qt::NoButton);seq(35,4,5);
+        mouse(QEvent::MouseMove,4,5,Qt::NoButton,Qt::NoButton);
+        mouse(QEvent::MouseButtonPress,4,5,Qt::RightButton,Qt::RightButton,Qt::ControlModifier);seq(18,4,5);
+        mouse(QEvent::MouseButtonRelease,4,5,Qt::RightButton,Qt::NoButton,Qt::ControlModifier|Qt::ShiftModifier);seq(22,4,5,true);
+        QContextMenuEvent context(QContextMenuEvent::Mouse,point(4,5).toPoint(),mapToGlobal(point(4,5).toPoint()),Qt::ControlModifier|Qt::ShiftModifier);
+        QApplication::sendEvent(this,&context);
+        // Shift alone must be delivered. Changing modifiers mid-drag must
+        // retain app ownership and deliver a matching release.
+        mouse(QEvent::MouseButtonPress,3,3,Qt::LeftButton,Qt::LeftButton,Qt::ShiftModifier);seq(4,3,3);
+        mouse(QEvent::MouseMove,5,3,Qt::NoButton,Qt::LeftButton,Qt::ControlModifier|Qt::ShiftModifier);seq(52,5,3);
+        mouse(QEvent::MouseButtonRelease,5,3,Qt::LeftButton,Qt::NoButton);seq(0,5,3,true);
+        // Ctrl+Shift starts an ordinary local selection even if the app owns
+        // mouse mode; releasing the modifiers mid-gesture cannot leak bytes.
+        mouse(QEvent::MouseButtonPress,1,1,Qt::LeftButton,Qt::LeftButton,Qt::ControlModifier|Qt::ShiftModifier);
+        if(cursor().shape()!=Qt::IBeamCursor){fprintf(stderr,"mouse override cursor=%d\n",int(cursor().shape()));return false;}
+        mouse(QEvent::MouseMove,5,1,Qt::NoButton,Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease,5,1,Qt::LeftButton,Qt::NoButton);
+        if(!selection_.active || selectionRange().second-selectionRange().first!=4){fprintf(stderr,"mouse local selection: active=%d span=%zu\n",int(selection_.active),selectionRange().second-selectionRange().first);return false;}
+        mouse(QEvent::MouseButtonPress,2,2,Qt::LeftButton,Qt::LeftButton);seq(0,2,2);
+        if(selection_.active){fprintf(stderr,"app press did not clear local selection\n");return false;}
+        mouse(QEvent::MouseButtonRelease,2,2,Qt::LeftButton,Qt::NoButton);seq(0,2,2,true);
+        // Ctrl scroll is application input, not an in-terminal font change;
+        // horizontal scroll is also passed through the negotiated encoder.
+        const auto at=point(4,4);int original=fontSize_;
+        QWheelEvent wheel(at,mapToGlobal(at.toPoint()),QPoint(),QPoint(120,120),Qt::NoButton,Qt::ControlModifier,Qt::NoScrollPhase,false);
+        QApplication::sendEvent(this,&wheel);seq(80,4,4);seq(82,4,4);
+        if(fontSize_!=original){fprintf(stderr,"mouse app wheel zoomed\n");return false;}
+        if(!waitFor(u"MYTERM_MOUSE_DONE",4000)){fprintf(stderr,"mouse fixture did not finish\n");return false;}
+        const auto text=visibleText();const auto start=text.lastIndexOf("MYTERM_MOUSE_READY"),end=text.lastIndexOf("MYTERM_MOUSE_DONE");
+        if(start<0 || end<=start){fprintf(stderr,"mouse fixture missing markers\n");return false;}
+        const auto found=text.mid(start+QStringLiteral("MYTERM_MOUSE_READY").size(),end-start-QStringLiteral("MYTERM_MOUSE_READY").size()).simplified();
+        const auto expected=QString::fromLatin1(want.toHex(' '));
+        if(found!=expected){fprintf(stderr,"Mouse bytes mismatch: got '%s', expected '%s'\n",found.toUtf8().constData(),expected.toUtf8().constData());return false;}
+        if((meta_.mode & MYTERM_MOUSE_MOTION) || meta_.mouse_shape!=8){fprintf(stderr,"mouse fixture did not restore mode/shape\n");return false;}
+        return true;
+    }
+    bool verifySelectionMarker(QStringView marker) {
+        if(!meta_.cols || marker.isEmpty())return false;
+        const size_t n=size_t(marker.size());
+        for(size_t start=0;start+n<=cells_.size();++start) {
+            if(start/meta_.cols!=(start+n-1)/meta_.cols)continue;
+            bool match=true;
+            for(size_t i=0;i<n;++i)if(cells_[start+i].ch!=marker[qsizetype(i)].unicode()){match=false;break;}
+            if(!match)continue;
+            const auto point=[this](size_t index){return QPointF((index%meta_.cols)*cellWidth_+cellWidth_/2,(index/meta_.cols)*cellHeight_+cellHeight_/2);};
+            const auto a=point(start),b=point(start+n-1);
+            QMouseEvent press(QEvent::MouseButtonPress,a,mapToGlobal(a.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(this,&press);
+            if(selection_.active)return false;
+            QMouseEvent clickRelease(QEvent::MouseButtonRelease,a,mapToGlobal(a.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(this,&clickRelease);
+            MytermOwnedBytes clickBytes{};const auto clickStatus=myterm_pane_copy(session_.get(),&clickBytes);myterm_ui_bytes_free(clickBytes);
+            if(selection_.active||clickStatus!=0)return false;
+            QApplication::sendEvent(this,&press);
+            QMouseEvent move(QEvent::MouseMove,b,mapToGlobal(b.toPoint()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(this,&move);
+            QMouseEvent release(QEvent::MouseButtonRelease,b,mapToGlobal(b.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(this,&release);
+            const QColor fg=effectiveFg(start),bg=effectiveBg(start);
+            const bool exact=selection_.active && selectionRange()==std::make_pair(start,start+n-1)
+                && fg.red()>fg.green()+20 && fg.red()>fg.blue()+20 && bg==QColor(48,48,57);
+            if(exact && QGuiApplication::platformName()=="offscreen"){
+                copy();
+                if(QApplication::clipboard()->text()!=marker){clearSelection();return false;}
+            }
+            if(!exact){clearSelection();return false;}
+            const auto mid=point(start+n/2);
+            QMouseEvent dbl(QEvent::MouseButtonDblClick,mid,mapToGlobal(mid.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(this,&dbl);
+            QMouseEvent up(QEvent::MouseButtonRelease,mid,mapToGlobal(mid.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(this,&up);
+            if(!selection_.active||selectionRange()!=std::make_pair(start,start+n-1)){clearSelection();return false;}
+            QKeyEvent ctrl(QEvent::KeyPress,Qt::Key_Control,Qt::ControlModifier);
+            QKeyEvent shift(QEvent::KeyPress,Qt::Key_Shift,Qt::ControlModifier|Qt::ShiftModifier);
+            QApplication::sendEvent(this,&ctrl);QApplication::sendEvent(this,&shift);
+            if(!selection_.active||selectionRange()!=std::make_pair(start,start+n-1)){clearSelection();return false;}
+            QKeyEvent copyKey(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier|Qt::ShiftModifier);
+            QApplication::sendEvent(this,&copyKey);
+            if(QGuiApplication::platformName()=="offscreen"&&QApplication::clipboard()->text()!=marker){clearSelection();return false;}
+            QKeyEvent shiftUp(QEvent::KeyRelease,Qt::Key_Shift,Qt::ControlModifier);
+            QKeyEvent ctrlUp(QEvent::KeyRelease,Qt::Key_Control,Qt::NoModifier);
+            QApplication::sendEvent(this,&shiftUp);QApplication::sendEvent(this,&ctrlUp);
+            const bool kept=selection_.active&&selectionRange()==std::make_pair(start,start+n-1);
+            if(!kept){clearSelectionDamage();return false;}
+            syncPending();
+            if(!selection_.active)return false;
+            const QRegion oldDamage=rangeRows(selectionRange());
+            QRegion localDamage;
+            auto previousCallback=std::move(damageCallback_);
+            damageCallback_=[&](const QRegion &r){
+                localDamage+=r;
+                if(previousCallback)previousCallback(r);else update(r);
+            };
+            const auto pressKey=[this](int code){
+                QKeyEvent p(QEvent::KeyPress,code,Qt::NoModifier);
+                QApplication::sendEvent(this,&p);
+                QKeyEvent r(QEvent::KeyRelease,code,Qt::NoModifier);
+                QApplication::sendEvent(this,&r);
+            };
+            pressKey(Qt::Key_Left);
+            const bool cleared=!selection_.active&&localDamage==oldDamage;
+            localDamage=QRegion{};
+            pressKey(Qt::Key_Right);
+            const bool noRedundantPaint=localDamage.isEmpty();
+            damageCallback_=std::move(previousCallback);
+            myterm_pane_reset_click(paneUi_.get());
+            fprintf(stderr,"MyTerm key damage cleared_rows=%d no_redundant_paint=%d\n",int(cleared),int(noRedundantPaint));
+            return cleared&&noRedundantPaint;
+        }
+        return false;
+    }
+    bool verifyExitedHistory(){
+        if(!exited()||!meta_.history_size||!meta_.cols)return false;
+        const auto footer=exitFooterRect();
+        if(footer.isEmpty()||footer.left()!=0||footer.bottom()!=height()-1||
+           footer.top()<margin+int(meta_.rows)*cellHeight_)return false;
+        const QByteArray marker("MYTERM_EXIT_MARKER");
+        for(size_t start=0;start+size_t(marker.size())<=cells_.size();++start){
+            const size_t end=start+size_t(marker.size())-1;
+            if(start/meta_.cols!=end/meta_.cols)continue;
+            bool match=true;
+            for(qsizetype n=0;n<marker.size();++n)if(cells_[start+size_t(n)].ch!=uint8_t(marker[n])){match=false;break;}
+            if(!match)continue;
+            const auto point=[this](size_t i){return QPointF((i%meta_.cols)*cellWidth_+cellWidth_/2,(i/meta_.cols)*cellHeight_+cellHeight_/2);};
+            const auto a=point(start),b=point(end);
+            QMouseEvent press(QEvent::MouseButtonPress,a,mapToGlobal(a.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QMouseEvent move(QEvent::MouseMove,b,mapToGlobal(b.toPoint()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease,b,mapToGlobal(b.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(this,&press);QApplication::sendEvent(this,&move);QApplication::sendEvent(this,&release);
+            const auto exactCopy=[&]{MytermOwnedBytes bytes{};const auto rc=myterm_pane_copy(session_.get(),&bytes);
+                const bool ok=rc==1&&QByteArray::fromRawData(reinterpret_cast<const char*>(bytes.ptr),qsizetype(bytes.len))==marker;
+                myterm_ui_bytes_free(bytes);return ok;};
+            if(!exactCopy())return false;
+            const auto wheel=[&](int delta){QWheelEvent e(a,mapToGlobal(a.toPoint()),QPoint(),QPoint(0,delta),
+                Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false,Qt::MouseEventNotSynthesized);QApplication::sendEvent(this,&e);};
+            wheel(120);
+            if(!meta_.display_offset||!exactCopy())return false;
+            wheel(-120);
+            if(meta_.display_offset||!exactCopy())return false;
+            clearSelection();myterm_pane_reset_click(paneUi_.get());return true;
+        }
+        return false;
+    }
+    bool verifyScrollThumb(){
+        if(!ready()||!meta_.history_size)return false;
+        myterm_scroll_bottom(session_.get());refresh();hideScrollThumb();const auto geometry=size();const auto grid=QSize(int(meta_.cols),int(meta_.rows));
+        // Actual native probe delivered angle=12*pixel for continuous
+        // Wayland axes, and angle300/pixel38 for accelerated physical wheel.
+        // Exercise those same QWheelEvent fields through the real pane.
+        const QPoint center(width()/2,height()/2);
+        const auto continuous=[&](int pixels,Qt::ScrollPhase phase=Qt::NoScrollPhase){
+            QWheelEvent e(QPointF(center),mapToGlobal(center),QPoint(0,pixels),QPoint(0,12*pixels),Qt::NoButton,Qt::NoModifier,phase,false,Qt::MouseEventSynthesizedBySystem);
+            QApplication::sendEvent(this,&e);
+        };
+        continuous(cellHeight_/2,Qt::ScrollBegin);if(meta_.display_offset!=0)return false;
+        continuous(cellHeight_-cellHeight_/2);if(meta_.display_offset!=1)return false;
+        continuous(0,Qt::ScrollEnd);
+        myterm_scroll_bottom(session_.get());refresh();hideScrollThumb();
+        auto detent=[&](int px){
+            QWheelEvent e(QPointF(center),mapToGlobal(center),QPoint(0,px),QPoint(0,300),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false,Qt::MouseEventNotSynthesized);
+            QApplication::sendEvent(this,&e);
+        };
+        if(meta_.history_size>=15){
+            detent(38);if(meta_.display_offset!=6)return false;
+            detent(37);if(meta_.display_offset!=15)return false;
+            myterm_scroll_bottom(session_.get());refresh();hideScrollThumb();
+        }
+        fprintf(stderr,"MyTerm native continuous pixel scroll and physical wheel sensitivity PASS\n");
+        QWheelEvent wheel(QPointF(width()/2,height()/2),mapToGlobal(QPoint(width()/2,height()/2)),QPoint(),QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QApplication::sendEvent(this,&wheel);
+        if(!scrollThumbVisible_||!meta_.display_offset||scrollThumbRect().width()!=3)return false;
+        auto thumb=scrollThumbRect();QPointF start(thumb.center());
+        QMouseEvent press(QEvent::MouseButtonPress,start,mapToGlobal(start.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(this,&press);
+        if(!scrollDragging_||scrollThumbTimer_.isActive())return false;
+        const auto move=[&](int y){const QPointF p(width()-2,y);
+            QMouseEvent e(QEvent::MouseMove,p,mapToGlobal(p.toPoint()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(this,&e);};
+        move(-height());if(meta_.display_offset!=meta_.history_size)return false;
+        move(height()/2);if(meta_.display_offset==0||meta_.display_offset>=meta_.history_size)return false;
+        move(height()*2);if(meta_.display_offset!=0)return false;
+        QMouseEvent release(QEvent::MouseButtonRelease,start,mapToGlobal(start.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(this,&release);
+        if(scrollDragging_||!scrollThumbTimer_.isActive())return false;
+        if(size()!=geometry||QSize(int(meta_.cols),int(meta_.rows))!=grid)return false;
+        QElapsedTimer wait;wait.start();while(scrollThumbVisible_&&wait.elapsed()<1100){QCoreApplication::processEvents();QThread::msleep(5);}
+        if(scrollThumbVisible_||scrollThumbTimer_.isActive())return false;
+        for(int scenario=0;scenario<3;++scenario){
+            QApplication::sendEvent(this,&wheel);
+            if(!scrollThumbVisible_)return false;
+            QPointF at(scrollThumbRect().center());
+            QMouseEvent start(scenario==2?QEvent::MouseButtonDblClick:QEvent::MouseButtonPress,at,mapToGlobal(at.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(this,&start);
+            if(!scrollDragging_)return false;
+            if(scenario==0){QEvent ungrab(QEvent::UngrabMouse);QApplication::sendEvent(this,&ungrab);}
+            if(scenario==1){QFocusEvent out(QEvent::FocusOut,Qt::OtherFocusReason);QApplication::sendEvent(this,&out);}
+            const auto offset=meta_.display_offset;const QPointF p(width()-2,-height());
+            QMouseEvent noButton(QEvent::MouseMove,p,mapToGlobal(p.toPoint()),Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(this,&noButton);
+            if(scrollDragging_||scrollThumbVisible_||scrollThumbTimer_.isActive()||meta_.display_offset!=offset)return false;
+            myterm_scroll_bottom(session_.get());refresh();
+        }
+        return true;
+    }
+
+    bool verifyCrossScrollSelection(){
+        if(!meta_.cols||meta_.cols<12||meta_.rows<2)return false;
+        clearSelection();
+        if(!sendInput(R"(i=0; while [ $i -lt 80 ]; do printf 'SELROW%03d\n' "$i"; i=$((i+1)); done; printf '%s%s\n' SELECTION_ READY)" "\n"))return false;
+        const auto marker=[this](int number)->std::optional<size_t>{
+            const QString label=QStringLiteral("SELROW%1").arg(number,3,10,QLatin1Char('0'));
+            for(size_t i=0;i+size_t(label.size())<=cells_.size();++i){
+                if(i/meta_.cols!=(i+size_t(label.size())-1)/meta_.cols)continue;
+                bool same=true;for(qsizetype j=0;j<label.size();++j)if(cells_[i+size_t(j)].ch!=label[j].unicode()){same=false;break;}
+                if(same)return i;
+            }return {};
+        };
+        QElapsedTimer wait;wait.start();
+        while((!marker(79)||!visibleText().contains(QStringLiteral("SELECTION_READY")))&&wait.elapsed()<1500){QCoreApplication::processEvents();QThread::msleep(5);refresh();}
+        auto start=marker(79);if(!start)return false;
+        const auto point=[this](size_t i){return QPointF(margin+(i%meta_.cols)*cellWidth_+cellWidth_/2,margin+(i/meta_.cols)*cellHeight_+cellHeight_/2);};
+        const auto a=point(*start+8);
+        QMouseEvent press(QEvent::MouseButtonPress,a,mapToGlobal(a.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(this,&press);
+        const int steps=(int(meta_.rows)+8)/3;
+        const auto wheel=[this](QPointF at,int amount,Qt::MouseButtons buttons){
+            QWheelEvent e(at,mapToGlobal(at.toPoint()),QPoint(),QPoint(0,amount),buttons,Qt::NoModifier,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(this,&e);
+        };
+        wheel(a,120*steps,Qt::LeftButton);
+        if(!meta_.display_offset)return false;
+        const QPointF above(margin+cellWidth_/2,margin-5);
+        QMouseEvent outside(QEvent::MouseMove,above,mapToGlobal(above.toPoint()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(this,&outside);
+        const auto before=meta_.display_offset;QElapsedTimer dwell;dwell.start();
+        while(meta_.display_offset==before&&dwell.elapsed()<500){QCoreApplication::processEvents();QThread::msleep(5);}
+        if(meta_.display_offset<=before)return false;
+        int first=-1;std::optional<size_t> target;
+        for(int n=0;n<79;++n)if(auto i=marker(n)){first=n;target=i;break;}
+        if(!target)return false;
+        const auto b=point(*target);
+        QMouseEvent move(QEvent::MouseMove,b,mapToGlobal(b.toPoint()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(this,&move);
+        QMouseEvent release(QEvent::MouseButtonRelease,b,mapToGlobal(b.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(this,&release);
+        if(selectionScrollTimer_.isActive()||first<0||!selection_.active)return false;
+        QByteArray expected;
+        for(int n=first;n<=79;++n){if(n!=first)expected+='\n';expected+=QStringLiteral("SELROW%1").arg(n,3,10,QLatin1Char('0')).toUtf8();}
+        const auto exactCopy=[&]{MytermOwnedBytes bytes{};const auto rc=myterm_pane_copy(session_.get(),&bytes);
+            const auto match=rc==1&&QByteArray::fromRawData(reinterpret_cast<const char*>(bytes.ptr),qsizetype(bytes.len))==expected;
+            myterm_ui_bytes_free(bytes);return match;};
+        if(!exactCopy())return false;
+        // Scrolling after release must preserve the full selection and copy.
+        wheel(b,-120*steps,Qt::NoButton);
+        QKeyEvent page(QEvent::KeyPress,Qt::Key_PageUp,Qt::ShiftModifier);
+        QApplication::sendEvent(this,&page);
+        if(!exactCopy())return false;
+        if(QGuiApplication::platformName()=="offscreen"){
+            QKeyEvent copyKey(QEvent::KeyPress,Qt::Key_C,Qt::ControlModifier|Qt::ShiftModifier);
+            QApplication::sendEvent(this,&copyKey);
+            if(QApplication::clipboard()->text().toUtf8()!=expected)return false;
+        }
+        fprintf(stderr,"MyTerm cross-scroll selection rows=%d clipboard=%lld bytes autoscroll=PASS\n",80-first,static_cast<long long>(expected.size()));
+        clearSelectionDamage();myterm_scroll_bottom(session_.get());refresh();return true;
+    }
+    // A deterministic raster oracle uses the same paintContents/visitImage
+    // entry points as the widget, with no readback or counters in normal use.
+    bool verifyGraphemeOverflow() {
+        const auto full=QStringLiteral("a\u0301\u0327\u0308");
+        const auto prefix=QStringLiteral("a\u0301\u0327");
+        const auto emoji=QStringLiteral("👩🏽‍💻");
+        const auto family=QStringLiteral("👨‍👩‍👧‍👦");
+        // Real PTY/terminal/parser, not a synthetic cell. Clear command
+        // echo before placing the two clusters at identical columns.
+        const QByteArray cmd="printf '\\033[2J\\033[H\\033[?25l"+full.toUtf8()+"|LONG\\r\\n"
+            +prefix.toUtf8()+"|SHORT\\r\\n"+emoji.toUtf8()+"|EMOJI\\r\\n"+family.toUtf8()+"|FAMILY\\r\\n'\n";
+        if(!sendInput(cmd))return false;
+        QElapsedTimer wait;wait.start();
+        while(wait.elapsed()<1800 && !visibleText().contains(family+"|FAMILY")){
+            QCoreApplication::processEvents();QThread::msleep(5);refresh(false);
+        }
+        if(!visibleText().contains(full+"|LONG") || !visibleText().contains(prefix+"|SHORT") ||
+            !visibleText().contains(emoji+"|EMOJI")||!visibleText().contains(family+"|FAMILY")||
+            cells_.empty() || !(cells_[0].flags&MYTERM_GRAPHEME_OVERFLOW)||meta_.rows<4||meta_.cols<3)return false;
+        for(size_t row:{2u,3u}){
+            const size_t i=row*meta_.cols;
+            if(!(cells_[i].flags&MYTERM_GRAPHEME_OVERFLOW)||!(cells_[i].flags&MYTERM_WIDE)||
+                !(cells_[i+1].flags&MYTERM_SPACER)||cells_[i+2].ch!='|')return false;
+        }
+        QString actual;appendCell(actual,cells_[0],graphemes_.store,0);
+        if(actual!=full)return false;
+        // A separate overview scratch has the same complete cluster and
+        // does not mutate the live store. Render both via production painter.
+        std::vector<MytermCell> previewCells;
+        GraphemeViewport previewStore;QString previewText;
+        const QSize rasterSize(int(meta_.cols)*cellWidth_,int(meta_.rows)*cellHeight_);
+        if(rasterSize.isEmpty())return false;
+        QImage preview(rasterSize,QImage::Format_RGB32);preview.fill(Qt::black);
+        {QPainter p(&preview);if(!paintPreview(p,QRect(QPoint(),rasterSize),previewCells,previewStore,previewText,fontSet_))return false;}
+        actual.clear();appendCell(actual,previewCells[0],previewStore.store,0);
+        if(actual!=full)return false;
+        for(size_t row:{2u,3u}){
+            const size_t i=row*meta_.cols;actual.clear();
+            appendCell(actual,previewCells[i],previewStore.store,i);
+            if(actual!=(row==2?emoji:family)||previewCells[i+2].ch!='|')return false;
+        }
+        const QRect cellBox(margin,margin,cellWidth_,cellHeight_);
+        QImage original(size(),QImage::Format_RGB32),truncated(size(),QImage::Format_RGB32);
+        original.fill(Qt::black);truncated.fill(Qt::black);
+        {QPainter p(&original);paintContents(p,QRegion(rect()));}
+        const auto saved=cells_[0];cells_[0].flags&=~MYTERM_GRAPHEME_OVERFLOW;
+        {QPainter p(&truncated);paintContents(p,QRegion(rect()));}
+        cells_[0]=saved;
+        const auto fullInk=original.copy(cellBox),prefixInk=truncated.copy(cellBox);
+        // Font engines are allowed to produce identical ink for a mark with
+        // no supported glyph. Explicitly distinguish this from pixel proof.
+        const bool distinct=fullInk!=prefixInk;
+        if(distinct && preview.copy(QRect(0,0,cellWidth_,cellHeight_))==prefixInk)return false;
+        fprintf(stderr,"Full Grapheme visible/preview UTF-16 and two-cell emoji/family width PASS; combining raster %s\n",
+                distinct?"different from truncated prefix PASS":"indistinguishable with current font (text parity PASS)");
+        return sendInput("printf '\\033[?25h'\n");
+    }
+    bool verifyBrailleGrid() {
+        const auto savedMeta=meta_;auto savedCells=std::move(cells_);
+        const auto savedSelection=selection_;const auto savedBg=defaultBg_;
+        const bool pass=[&]() {
+            constexpr int cols=16,rows=20;
+            meta_={};meta_.cols=cols;meta_.rows=rows;meta_.cursor_shape=MYTERM_CURSOR_HIDDEN;
+            defaultBg_=Qt::black;
+            cells_.assign(cols*rows,MytermCell{0,0xffffff,0,MYTERM_DEFAULT_BG,{}});
+            for(unsigned i=0;i<256;++i) {
+                // Different colors, explicit background and font styles
+                // prove that the geometry is independent of styling.
+                cells_[i]={0x2800+i,0x30c080+(i%3)*0x100a03,0x142030,
+                           uint32_t((i%4)|((i%2)?MYTERM_DEFAULT_BG:0)),{}};
+            }
+            MytermSelection sel{};sel.active=1;sel.anchor=0;sel.end=127;setSelectionFixture(sel);
+            for(int r=16;r<18;++r)for(int c=0;c<2;++c)cells_[r*cols+c]={0x28ff,0xffffff,0,MYTERM_DEFAULT_BG,{}};
+            // Non-braille symbols and braille+combining marks stay on the
+            // previous text path. Include genuinely wide fallback cells.
+            const uint32_t mixed[]={0x2500,0x2502,0x253c,0x25a0,0x2592,0xe0b0,0xe0b2,0x754c,0,0x1f642,0,0x28ff,0x03bb};
+            for(unsigned c=0;c<std::size(mixed);++c) {
+                auto &cell=cells_[18*cols+c];cell.ch=mixed[c];cell.fg=0xffb376;
+                if(c==7||c==9)cell.flags|=MYTERM_WIDE;
+                if(c==8||c==10)cell.flags|=MYTERM_SPACER;
+                if(c==11)cell.combining[0]=0x301;
+            }
+            cells_[19*cols]={0x28ff,0x88eeff,0,MYTERM_DEFAULT_BG|MYTERM_WIDE,{}};
+            cells_[19*cols+1].flags|=MYTERM_SPACER;
+            const QRect grid(0,0,cols*cellWidth_,rows*cellHeight_);
+            const unsigned bits[4][2]={{0,3},{1,4},{2,5},{6,7}};
+            for(qreal dpr:{1.,1.25,2.})for(qreal scale:{1.,.72}) {
+                const qreal factor=dpr*scale;
+                if(std::min(cellWidth_/2.,cellHeight_/4.)*factor<2.)continue;
+                QImage rendered(QSize(qCeil(grid.width()*factor),qCeil(grid.height()*factor)),QImage::Format_ARGB32_Premultiplied);
+                rendered.setDevicePixelRatio(dpr);rendered.fill(Qt::black);
+                {QPainter p(&rendered);p.scale(scale,scale);paintContents(p,QRegion(grid));}
+                auto bin=[&](qreal l,qreal r){return std::pair<int,int>{qCeil(l*factor-.5),qCeil(r*factor-.5)};};
+                auto pattern=[&](int x,int y,int w,int h,unsigned mask,QColor fg,QColor bg) {
+                    for(unsigned r=0;r<4;++r)for(unsigned c=0;c<2;++c) {
+                        const auto [l,rr]=bin(x+c*w/2.,x+(c+1)*w/2.);
+                        const auto [t,b]=bin(y+r*h/4.,y+(r+1)*h/4.);
+                        int ink=0; qreal sumX=0,sumY=0;
+                        for(int yy=t;yy<b;++yy)for(int xx=l;xx<rr;++xx) {
+                            const auto color=rendered.pixelColor(xx,yy);
+                            if(color==fg){++ink;sumX+=xx+.5;sumY+=yy+.5;}
+                            else if(color!=bg) {
+                                const qreal lx=(xx+.5)/factor-x,ly=(yy+.5)/factor-y;
+                                // Qt's non-antialiased fractional rectangle fill
+                                // can assign a boundary pixel to the neighboring
+                                // cell's differently colored background.
+                                if(lx>1./factor&&lx<w-1./factor&&ly>1./factor&&ly<h-1./factor){
+                                    fprintf(stderr,"Braille unexpected interior color %d,%d actual=%08x expected=%08x\n",xx,yy,color.rgba(),bg.rgba());return false;
+                                }
+                            }
+                        }
+                        const bool set=mask&(1u<<bits[r][c]);
+                        if(set!=bool(ink))return false;
+                        if(ink&&(std::abs(sumX/ink-(x+(c+.5)*w/2.)*factor)>1.01||
+                                 std::abs(sumY/ink-(y+(r+.5)*h/4.)*factor)>1.01))return false;
+                    }return true;
+                };
+                for(unsigned i=0;i<256;++i) {
+                    const auto &cell=cells_[i];
+                    const QColor bg=selected(i)?effectiveBg(i):(cell.flags&MYTERM_DEFAULT_BG?defaultBg_:rgb(cell.bg));
+                    if(!pattern(int(i%cols)*cellWidth_,int(i/cols)*cellHeight_,cellWidth_,cellHeight_,i,effectiveFg(i),bg)) {
+                        fprintf(stderr,"Braille pattern %02x failed dpr=%.2f scale=%.2f\n",i,double(dpr),double(scale));return false;
+                    }
+                }
+                if(!pattern(0,19*cellHeight_,2*cellWidth_,cellHeight_,255,rgb(cells_[19*cols].fg),defaultBg_))return false;
+                // Adjacent fully populated cells have the same pitch across
+                // boundaries as within a cell. Raster quantization can vary
+                // neighboring center distances by at most one pixel.
+                auto gaps=[&](bool vertical) {
+                    const int fixed=qFloor((vertical?cellWidth_/4.:(16+1./8)*cellHeight_)*factor);
+                    const auto [lo,hi]=vertical?bin(16*cellHeight_,18*cellHeight_):bin(0,2*cellWidth_);
+                    std::vector<double> centers;
+                    for(int i=lo;i<hi;) {
+                        auto ink=[&](int at){return rendered.pixelColor(vertical?fixed:at,vertical?at:fixed)==Qt::white;};
+                        if(!ink(i)){++i;continue;}const int from=i;
+                        while(i<hi&&ink(i))++i;
+                        centers.push_back((from+i)/2.);
+                    }
+                    if(centers.size()!=(vertical?8u:4u))return false;
+                    const double pitch=(vertical?cellHeight_/4.:cellWidth_/2.)*factor;
+                    for(size_t i=1;i<centers.size();++i)if(std::abs(centers[i]-centers[i-1]-pitch)>1.01)return false;
+                    return true;
+                };
+                if(!gaps(true)||!gaps(false)){fprintf(stderr,"Braille seam failed dpr=%.2f scale=%.2f\n",double(dpr),double(scale));return false;}
+                // Compare all mixed non-braille pixels with the exact former
+                // Qt drawText/clip path, with the same fractional transform.
+                QImage reference(rendered.size(),rendered.format());reference.setDevicePixelRatio(dpr);reference.fill(Qt::black);
+                {
+                    QPainter p(&reference);p.scale(scale,scale);QString text;
+                    for(unsigned c=0;c<std::size(mixed);++c) {
+                        const auto &cell=cells_[18*cols+c];if(!cell.ch)continue;
+                        const int x=int(c)*cellWidth_,y=18*cellHeight_,span=(cell.flags&MYTERM_WIDE)?2:1;
+                        p.setPen(rgb(cell.fg));p.setFont(fontSet_->styles[0]);text.clear();appendCell(text,cell);
+                        p.save();p.setClipRect(QRect(x,y,span*cellWidth_,cellHeight_),Qt::IntersectClip);
+                        p.drawText(QPointF(x,y+baseline_),text);p.restore();
+                    }
+                }
+                const auto [top,bottom]=bin(18*cellHeight_,19*cellHeight_);
+                for(int y=top;y<bottom;++y)for(int x=0;x<rendered.width();++x)
+                    if(rendered.pixel(x,y)!=reference.pixel(x,y)){fprintf(stderr,"Braille regression mixed x=%d y=%d\n",x,y);return false;}
+                // Dirty cell repaint, including a selected dot cell and a
+                // wide trailing spacer, must exactly match complete paint.
+                if(scale==1.) {
+                    QRegion dirty(QRect(3*cellWidth_,2*cellHeight_,cellWidth_,cellHeight_));
+                    dirty+=QRect(cellWidth_,19*cellHeight_,cellWidth_,cellHeight_);
+                    QImage partial=rendered.copy();partial.setDevicePixelRatio(dpr);
+                    {QPainter p(&partial);p.setClipRegion(dirty);p.fillRect(grid,Qt::magenta);paintContents(p,dirty);}
+                    if(partial!=rendered){fprintf(stderr,"Braille damage mismatch DPR %.2f\n",double(dpr));return false;}
+                }
+            }
+            // Actual paint loop, repeated full cells, vs the old clipped
+            // font shaping path. Same target and warm caches.
+            QImage bench(QSize(80*cellWidth_,24*cellHeight_),QImage::Format_ARGB32_Premultiplied);
+            MytermCell full{0x28ff,0xffffff,0,MYTERM_DEFAULT_BG,{}};
+            auto raster=[&](bool procedural){
+                QElapsedTimer timer;timer.start();
+                for(int repeat=0;repeat<12;++repeat){
+                    QPainter p(&bench);p.fillRect(bench.rect(),Qt::black);p.setPen(Qt::white);p.setFont(fontSet_->styles[0]);
+                    const QString text(QChar(0x28ff));
+                    for(int r=0;r<24;++r)for(int c=0;c<80;++c) {
+                        const int x=c*cellWidth_,y=r*cellHeight_;
+                        if(procedural)drawBrailleCell(p,full,x,y,cellWidth_,cellHeight_,Qt::white);
+                        else {p.save();p.setClipRect(QRect(x,y,cellWidth_,cellHeight_),Qt::IntersectClip);p.drawText(QPointF(x,y+baseline_),text);p.restore();}
+                    }
+                }return timer.nsecsElapsed()/1000;
+            };
+            const auto old=raster(false),now=raster(true);
+            fprintf(stderr,"Braille grid all 256 patterns, seams, mixed glyphs, wide, selection, fractional DPR/scale, damage PASS; %dx%d legacy=%lldus procedural=%lldus\n",
+                    cellWidth_,cellHeight_,(long long)old,(long long)now);
+            return true;
+        }();
+        meta_=savedMeta;cells_=std::move(savedCells);setSelectionFixture(savedSelection);defaultBg_=savedBg;
+        return pass;
+    }
+    bool verifyBlockGrid() {
+        window()->activateWindow();setFocus(Qt::OtherFocusReason);QApplication::processEvents();
+        const auto savedMeta=meta_;auto savedCells=std::move(cells_);
+        const auto savedSelection=selection_;const auto savedBg=defaultBg_;
+        const bool pass=[&]() {
+            constexpr int cols=32,rows=6;
+            meta_={};meta_.cols=cols;meta_.rows=rows;meta_.cursor_shape=MYTERM_CURSOR_HIDDEN;
+            defaultBg_=Qt::black;
+            cells_.assign(cols*rows,MytermCell{0,0xffffff,0,MYTERM_DEFAULT_BG,{}});
+            for(int r=0;r<2;++r)for(int c=0;c<cols;++c)cells_[r*cols+c].ch=0x2588;
+            for(int c=0;c<cols;++c)cells_[2*cols+c].ch=c%2?0x2584:0x2580;
+            for(int r=3;r<5;++r)for(unsigned c=0;c<cols;++c) {
+                auto &cell=cells_[r*cols+c];cell.ch=0x2580+c;
+                if(cell.ch>=0x2591&&cell.ch<=0x2593)cell.ch=0; // shades tested by previous glyph oracle
+                cell.fg=(c%2)?0xef9f45:0x58c5ed;cell.bg=0x243546;
+                cell.flags=(c%2)?MYTERM_DEFAULT_BG:MYTERM_BOLD|MYTERM_ITALIC;
+            }
+            cells_[5*cols]={0x2588,0x80e0f0,0,MYTERM_WIDE|MYTERM_DEFAULT_BG,{}};
+            cells_[5*cols+1].flags|=MYTERM_SPACER;
+            MytermSelection sel{};sel.active=1;sel.anchor=4*cols;sel.end=5*cols-1;setSelectionFixture(sel);
+            const QRect rect(0,0,cols*cellWidth_,rows*cellHeight_);
+            // An independent 8x8 occupancy model; rounds absolute shared
+            // endpoints in device pixels, including odd-size halves.
+            auto lit=[](unsigned ch,int x,int y) {
+                if(ch==0x2580)return y<4;
+                if(ch>=0x2581&&ch<=0x2588)return y>=int(0x2588-ch);
+                if(ch>=0x2589&&ch<=0x258f)return x<int(0x2590-ch);
+                if(ch==0x2590)return x>=4;
+                if(ch==0x2594)return y==0;
+                if(ch==0x2595)return x==7;
+                const bool left=x<4,top=y<4;
+                switch(ch){
+                case 0x2596:return left&&!top;
+                case 0x2597:return !left&&!top;
+                case 0x2598:return left&&top;
+                case 0x2599:return left||!top;
+                case 0x259a:return left==top;
+                case 0x259b:return left||top;
+                case 0x259c:return !left||top;
+                case 0x259d:return !left&&top;
+                case 0x259e:return left!=top;
+                case 0x259f:return !left||!top;
+                default:return false;
+                }
+            };
+            for(qreal dpr:{1.,1.25,1.5,2.})for(qreal scale:{1.,.73}) {
+                const QPointF origin=scale==1.?QPointF():QPointF(.37,.61);
+                const auto px=[&](qreal x){return qRound((origin.x()+scale*x)*dpr);};
+                const auto py=[&](qreal y){return qRound((origin.y()+scale*y)*dpr);};
+                QImage image(QSize(qCeil((origin.x()+rect.width()*scale)*dpr)+2,qCeil((origin.y()+rect.height()*scale)*dpr)+2),QImage::Format_ARGB32_Premultiplied);
+                image.setDevicePixelRatio(dpr);image.fill(Qt::magenta);
+                {QPainter p(&image);p.translate(origin);p.scale(scale,scale);paintContents(p,QRegion(rect));}
+                auto verify=[&](const QImage &target,bool cursor) {
+                    for(int r=0;r<rows;++r)for(int c=0;c<cols;++c) {
+                        const size_t i=size_t(r)*cols+c;const auto &cell=cells_[i];
+                        if(cell.flags&MYTERM_SPACER)continue;
+                        const int span=cell.flags&MYTERM_WIDE?2:1;
+                        QColor fg=effectiveFg(i),bg=selected(i)?effectiveBg(i):(cell.flags&MYTERM_DEFAULT_BG?defaultBg_:rgb(cell.bg));
+                        if(cursor&&r==3&&c==0){fg=rgb(cell.bg);bg=rgb(cell.fg);}
+                        for(int sy=0;sy<8;++sy)for(int sx=0;sx<8;++sx){
+                            const auto expected=lit(cell.ch,sx,sy)?fg:bg;
+                            for(int yy=py((r+sy/8.)*cellHeight_);yy<py((r+(sy+1)/8.)*cellHeight_);++yy)
+                                for(int xx=px((c+sx*span/8.)*cellWidth_);xx<px((c+(sx+1)*span/8.)*cellWidth_);++xx)
+                                    if(target.pixelColor(xx,yy)!=expected) {
+                                        fprintf(stderr,"Block grid U+%04x pixel(%d,%d) expected=%08x got=%08x DPR %.2f scale %.2f cursor=%d\n",
+                                            cell.ch,xx,yy,expected.rgba(),target.pixelColor(xx,yy).rgba(),double(dpr),double(scale),int(cursor));
+                                        return false;
+                                    }
+                        }
+                    }
+                    // No spill into a neighbor or outside the terminal.
+                    for(int y=0;y<target.height();++y)for(int x=0;x<target.width();++x)
+                        if((x<px(0)||y<py(0)||x>=px(rect.width())||y>=py(rect.height()))&&target.pixelColor(x,y)!=Qt::magenta)return false;
+                    return true;
+                };
+                if(!verify(image,false))return false;
+                if(scale==1.) {
+                    // Distinct colored neighbor, selected lower block and
+                    // wide trailing spacer. Fractional clip and shared edges
+                    // must exactly match a complete production paint.
+                    QRegion dirty(QRect(11*cellWidth_,3*cellHeight_,cellWidth_,cellHeight_));
+                    dirty+=QRect(23*cellWidth_,4*cellHeight_,cellWidth_,cellHeight_);
+                    dirty+=QRect(cellWidth_,5*cellHeight_,cellWidth_,cellHeight_);
+                    QImage partial=image.copy();partial.setDevicePixelRatio(dpr);
+                    {QPainter p(&partial);p.setClipRegion(dirty);p.fillRect(rect,Qt::yellow);paintContents(p,dirty);}
+                    if(partial!=image){fprintf(stderr,"Block grid dirty mismatch DPR %.2f\n",double(dpr));return false;}
+                    if(hasFocus()) {
+                        meta_.cursor_shape=MYTERM_CURSOR_BLOCK;meta_.cursor_row=3;meta_.cursor_col=0;
+                        QImage cursor=image.copy();cursor.setDevicePixelRatio(dpr);
+                        {QPainter p(&cursor);paintContents(p,QRegion(rect));}
+                        meta_.cursor_shape=MYTERM_CURSOR_HIDDEN;
+                        if(!verify(cursor,true))return false;
+                    }
+                }
+            }
+            // Same 80x24 raster workload as the Braille benchmark, using
+            // the former font path and the production shared-edge painter.
+            QImage bench(QSize(80*cellWidth_,24*cellHeight_),QImage::Format_ARGB32_Premultiplied);
+            const MytermCell solid{0x2588,0xffffff,0,MYTERM_DEFAULT_BG,{}};
+            auto raster=[&](bool procedural) {
+                QElapsedTimer timer;timer.start();
+                for(int repeat=0;repeat<12;++repeat){
+                    QPainter p(&bench);p.fillRect(bench.rect(),Qt::black);p.setPen(Qt::white);p.setFont(fontSet_->styles[0]);
+                    const QString text(QChar(0x2588));const CellGrid grid(p);
+                    for(int r=0;r<24;++r)for(int c=0;c<80;++c){
+                        const int x=c*cellWidth_,y=r*cellHeight_;
+                        if(procedural)drawCellGlyph(p,grid,solid,x,y,cellWidth_,cellHeight_,Qt::white);
+                        else{p.save();p.setClipRect(QRect(x,y,cellWidth_,cellHeight_),Qt::IntersectClip);p.drawText(QPointF(x,y+baseline_),text);p.restore();}
+                    }
+                }return timer.nsecsElapsed()/1000;
+            };
+            const auto old=raster(false),now=raster(true);
+            fprintf(stderr,"Block grid all solid fractions/quadrants, full/half seams, colors, wide, selection, fractional DPR/preview transforms and dirty parity PASS (cursor focus=%d), legacy=%lldus procedural=%lldus\n",int(hasFocus()),(long long)old,(long long)now);
+            return true;
+        }();
+        meta_=savedMeta;cells_=std::move(savedCells);setSelectionFixture(savedSelection);defaultBg_=savedBg;
+        return pass;
+    }
+    bool verifyBlockPreview() {
+        // A real PTY updates the production overview snapshot. Use a
+        // fractional overview tile and color, not a synthetic painter-only
+        // invocation, to check that neither horizontal nor vertical seams
+        // reappear after scaling.
+        const auto blocks=QString(20,QChar(0x2588)).toUtf8();
+        auto command=QByteArray("stty -echo; printf '\\033[2J\\033[38;2;255;255;255m\\033[1;1H%s\\033[2;1H%s\\033[0m\\033[4;1H%s%s' '")+blocks+"' '"+blocks+"' BLOCK_ READY; read -r x; stty echo\n";
+        if(!sendInput(command))return false;
+        QElapsedTimer wait;wait.start();
+        while(wait.elapsed()<2000){QApplication::processEvents();refresh();if(visibleText().contains(u"BLOCK_READY"))break;QThread::msleep(5);}
+        if(!visibleText().contains(u"BLOCK_READY")||meta_.cols<20||meta_.rows<4)return false;
+        const auto font=fontSet_;
+        const qreal bw=meta_.cols*font->cellWidth,bh=meta_.rows*font->cellHeight;
+        const QRect target(3,5,qRound(bw*.73),qRound(bh*.73));
+        const qreal scale=std::min(target.width()/bw,target.height()/bh);
+        std::vector<MytermCell> scratch;GraphemeViewport graphemes;QString text;
+        for(qreal dpr:{1.25,1.5,2.}) {
+            QImage image(QSize(qCeil((target.right()+3)*dpr),qCeil((target.bottom()+3)*dpr)),QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(dpr);image.fill(Qt::magenta);
+            {QPainter p(&image);if(!paintPreview(p,target,scratch,graphemes,text,font))return false;}
+            const qreal x=target.x()+(target.width()-bw*scale)/2,y=target.y()+(target.height()-bh*scale)/2;
+            const int l=qRound(x*dpr),rr=qRound((x+20*font->cellWidth*scale)*dpr),t=qRound(y*dpr),b=qRound((y+2*font->cellHeight*scale)*dpr);
+            for(int yy=t;yy<b;++yy)for(int xx=l;xx<rr;++xx)if(image.pixelColor(xx,yy)!=Qt::white) {
+                fprintf(stderr,"Block preview seam %d,%d DPR %.2f got=%08x\n",xx,yy,double(dpr),image.pixelColor(xx,yy).rgba());return false;
+            }
+        }
+        sendInput("\n",false);fprintf(stderr,"Block grid actual PTY overview scaling PASS\n");return true;
+    }
+    bool verifyDamagePainting() {
+        const auto savedMeta=meta_;
+        auto savedCells=std::move(cells_);
+        const auto savedSelection=selection_;
+        meta_={};meta_.cols=240;meta_.rows=12;meta_.cursor_shape=MYTERM_CURSOR_HIDDEN;
+        setSelectionFixture({});
+        cells_.assign(size_t(meta_.cols)*meta_.rows,MytermCell{0,0xd5d5d5,0,MYTERM_DEFAULT_BG,{}});
+        const auto put=[&](uint32_t row,uint32_t col,const QString &text,uint32_t flags,uint32_t fg) {
+            for(QChar ch:text) {
+                if(col>=meta_.cols)break;
+                cells_[size_t(row)*meta_.cols+col++]={ch.unicode(),fg,0,flags|MYTERM_DEFAULT_BG,{}};
+            }
+        };
+        for(uint32_t row=0;row<meta_.rows;++row) {
+            put(row,0,QString(35,u'N'),0,0x80d090);
+            put(row,190,QString(35,u'X'),MYTERM_BOLD,0x9388cc);
+        }
+        put(2,60,QStringLiteral("       != == -> => === <= >= ffi       "),MYTERM_ITALIC|MYTERM_UNDERLINE,0xeedd99);
+        put(3,70,QStringLiteral("bold -> => !=="),MYTERM_BOLD|MYTERM_STRIKE,0xeeeeee);
+        cells_[size_t(5)*meta_.cols+90]={0x754c,0xfafafa,0x112233,MYTERM_WIDE,{}};
+        cells_[size_t(5)*meta_.cols+91]={0,0xfafafa,0x112233,MYTERM_SPACER,{}};
+        cells_[size_t(7)*meta_.cols+100]={0x1f642,0xfafafa,0,MYTERM_WIDE|MYTERM_DEFAULT_BG,{}};
+        cells_[size_t(7)*meta_.cols+101]={0,0xfafafa,0,MYTERM_SPACER|MYTERM_DEFAULT_BG,{}};
+        for(uint32_t col=40;col<120;++col)cells_[size_t(9)*meta_.cols+col]={0,0x9988aa,0x243344,0,{}};
+        const QRect grid(0,0,int(meta_.cols)*cellWidth_,int(meta_.rows)*cellHeight_);
+        const auto cellRect=[&](int col,int row){return QRect(col*cellWidth_,row*cellHeight_,cellWidth_,cellHeight_);};
+        QRegion dirty(cellRect(69,2));dirty+=cellRect(75,3);dirty+=cellRect(91,5);dirty+=cellRect(101,7);
+        dirty+=cellRect(48,9);dirty+=cellRect(113,9);dirty+=cellRect(115,10);
+        PaintWork fullWork{},partialWork{};
+        QImage full(grid.size(),QImage::Format_ARGB32_Premultiplied);full.fill(Qt::black);
+        {QPainter paint(&full);paintContents(paint,QRegion(grid),&fullWork);}
+        QImage partial=full.copy();
+        {QPainter paint(&partial);paint.setClipRegion(dirty);paint.fillRect(grid,QColor(250,0,255));
+            paintContents(paint,dirty,&partialWork);}
+        bool same=full==partial;
+        if(!same)for(int y=0;y<full.height();++y)for(int x=0;x<full.width();++x)
+            if(full.pixel(x,y)!=partial.pixel(x,y)){fprintf(stderr,"damage cell mismatch x=%d y=%d\n",x,y);y=full.height();break;}
+        meta_=savedMeta;cells_=std::move(savedCells);setSelectionFixture(savedSelection);
+
+        // Exercise the Gray+alpha route directly; PNG decoders can otherwise
+        // normalize grayscale into RGBA and accidentally miss this branch.
+        constexpr uint32_t w=5200,h=120;
+        QByteArray pixels(qsizetype(w)*h*2,Qt::Uninitialized);
+        for(uint32_t y=0;y<h;++y)for(uint32_t x=0;x<w;++x) {
+            const size_t at=(size_t(y)*w+x)*2;
+            pixels[qsizetype(at)]=char((x*13+y*3)%256);
+            pixels[qsizetype(at+1)]=char((x*7+y*11)%256);
+        }
+        MytermImage image{};image.pixels=reinterpret_cast<const uint8_t*>(pixels.constData());image.len=size_t(pixels.size());
+        image.width=w;image.height=h;image.format=3;image.col=-2;image.row=1;image.offset_x=3;image.offset_y=2;
+        image.dest_w=5009;image.dest_h=217;image.src_x=5;image.src_y=3;image.src_w=w-9;image.src_h=h-7;
+        const QRect imageGrid(0,0,600,260);
+        QRegion imageDirty(QRect(83,40,12,8));imageDirty+=QRect(101,64,9,5);
+        PaintWork imageFull{},imagePartial{};
+        for(qreal dpr:{1.,1.25}) {
+            QImage baseline(QSize(qRound(imageGrid.width()*dpr),qRound(imageGrid.height()*dpr)),QImage::Format_ARGB32_Premultiplied);
+            baseline.setDevicePixelRatio(dpr);baseline.fill(Qt::black);
+            {QPainter paint(&baseline);paint.setClipRect(imageGrid);ImageContext ctx{paint,QRectF(imageGrid),8,18,.119,.93,nullptr,&imageFull};
+                visitImage(&ctx,&image);}
+            QImage candidate=baseline.copy();
+            {QPainter paint(&candidate);paint.setClipRegion(imageDirty);paint.fillRect(imageGrid,Qt::black);
+                ImageContext ctx{paint,QRectF(imageGrid),8,18,.119,.93,&imageDirty,&imagePartial};
+                visitImage(&ctx,&image);}
+            if(baseline!=candidate) {
+                same=false;
+                for(int y=0;y<baseline.height();++y)for(int x=0;x<baseline.width();++x)
+                    if(baseline.pixel(x,y)!=candidate.pixel(x,y)){
+                        fprintf(stderr,"damage Gray+alpha mismatch dpr=%.2f x=%d y=%d\n",double(dpr),x,y);y=baseline.height();break;}
+            }
+        }
+        fprintf(stderr,"MyTerm damage parity=%d bg=%zu/%zu fg=%zu/%zu gray=%zu/%zu bleed=%u\n",int(same),
+            partialWork.bgCells,fullWork.bgCells,partialWork.fgCells,fullWork.fgCells,imagePartial.grayPixels,imageFull.grayPixels,fontSet_->horizontalBleed);
+        return same&&partialWork.bgCells<fullWork.bgCells&&partialWork.fgCells<fullWork.fgCells
+            &&imagePartial.grayPixels<imageFull.grayPixels;
+    }
+    bool verifyStaticImageDamage(){
+        // A real PTY renders a Kitty placement, then waits for an input
+        // line before changing unrelated terminal cells.
+        if(!sendInput(QByteArray(R"(stty -echo; printf '\033[2J\033[3;2H\033_Ga=T,t=d,f=32,s=1,v=1,i=42,c=2,r=2,C=1,q=2;/wAA/w==\033\\\033[10;10H%s%s' IMG_ READY; read -r x; printf '\033[12;20H%s%s' IMG_ CHANGE; read -r x; printf '\033[3;2H\033_Ga=T,t=d,f=32,s=1,v=1,i=42,c=2,r=2,C=1,q=2;AP8A/w==\033\\\033[12;20H%s%s' IMG_ REPLACE; read -r x; stty echo)")+"\n"))return false;
+        auto wait=[&](QStringView marker){QElapsedTimer t;t.start();while(t.elapsed()<2000){QApplication::processEvents();refresh();if(meta_.has_images&&imageRevision_&&visibleText().contains(marker))return true;QThread::msleep(5);}return false;};
+        if(!wait(u"IMG_READY")){fprintf(stderr,"static image fixture not ready: image=%u revision=%llu text=%s\n",meta_.has_images,(unsigned long long)imageRevision_,visibleText().toUtf8().constData());return false;}
+        const auto revision=imageRevision_;
+        QImage old(size(),QImage::Format_ARGB32_Premultiplied);old.fill(Qt::black);
+        {QPainter p(&old);paintContents(p,QRegion(rect()));}
+        const QPoint pixel(margin+cellWidth_+cellWidth_/2,margin+2*cellHeight_+cellHeight_/2);
+        auto red=old.pixelColor(pixel);
+        if(red.red()<200||red.green()>30){fprintf(stderr,"static fixture pixel %d %d %d\n",red.red(),red.green(),red.blue());return false;}
+        auto saved=std::move(damageCallback_);
+        QRegion dirty;damageCallback_=[&](const QRegion &r){dirty+=r;};
+        if(!sendInput("\n",false)||!wait(u"IMG_CHANGE")){damageCallback_=std::move(saved);return false;}
+        damageCallback_=std::move(saved);
+        if(imageRevision_!=revision||dirty.isEmpty()||dirty.boundingRect()==rect()){
+            fprintf(stderr,"static image damage revision %llu -> %llu, changed %dx%d / %dx%d\n",(unsigned long long)revision,(unsigned long long)imageRevision_,dirty.boundingRect().width(),dirty.boundingRect().height(),width(),height());return false;
+        }
+        QImage full(size(),QImage::Format_ARGB32_Premultiplied);full.fill(Qt::black);
+        PaintWork allWork{},dirtyWork{};
+        {QPainter p(&full);paintContents(p,QRegion(rect()),&allWork);}
+        {QPainter p(&old);p.setClipRegion(dirty);paintContents(p,dirty,&dirtyWork);}
+        const bool same=old==full;
+        fprintf(stderr,"Static image damage parity=%d dirty=%dx%d / %dx%d, bg=%zu/%zu fg=%zu/%zu\n",int(same),dirty.boundingRect().width(),dirty.boundingRect().height(),width(),height(),dirtyWork.bgCells,allWork.bgCells,dirtyWork.fgCells,allWork.fgCells);
+        if(!same||dirtyWork.bgCells>=allWork.bgCells||dirtyWork.fgCells>=allWork.fgCells)return false;
+        saved=std::move(damageCallback_);dirty=QRegion{};damageCallback_=[&](const QRegion &r){dirty+=r;};
+        if(!sendInput("\n",false)||!wait(u"IMG_REPLACE")){damageCallback_=std::move(saved);return false;}
+        damageCallback_=std::move(saved);
+        if(imageRevision_==revision||dirty.isEmpty()||dirty.boundingRect()==rect())return false;
+        QImage replaced(size(),QImage::Format_ARGB32_Premultiplied);replaced.fill(Qt::black);
+        PaintWork replacedFull{},replacedPartial{};
+        {QPainter p(&replaced);paintContents(p,QRegion(rect()),&replacedFull);}
+        {QPainter p(&full);p.setClipRegion(dirty);paintContents(p,dirty,&replacedPartial);}
+        const auto green=replaced.pixelColor(pixel);
+        const bool exact=full==replaced&&green.green()>200&&green.red()<30;
+        fprintf(stderr,"Changed image bounds parity=%d dirty=%dx%d / %dx%d, bg=%zu/%zu fg=%zu/%zu\n",int(exact),dirty.boundingRect().width(),dirty.boundingRect().height(),width(),height(),replacedPartial.bgCells,replacedFull.bgCells,replacedPartial.fgCells,replacedFull.fgCells);
+        sendInput("\n",false);
+        return exact&&replacedPartial.bgCells<replacedFull.bgCells&&replacedPartial.fgCells<replacedFull.fgCells;
+    }
+    bool verifySelectionPerformance() {
+        if(!meta_.rows || !meta_.cols || cells_.empty())return false;
+        const int steps=std::min<int>(60,meta_.rows-1);
+        if(steps<4)return false;
+        std::vector<qint64> full,partial;
+        auto run=[&](bool fullPaint,std::vector<qint64> &times) {
+            MytermSelection st{};st.active=1;setSelectionFixture(st);
+            repaint();
+            for(int row=1;row<=steps;++row) {
+                QElapsedTimer timer;timer.start();
+                const size_t next=size_t(row)*meta_.cols+meta_.cols/2;
+                const std::pair<size_t,size_t> changed=std::minmax(size_t(selection_.end),next);
+                st.end=uint32_t(next);setSelectionFixture(st);
+                if(fullPaint)repaint();else repaint(rangeRows(changed));
+                times.push_back(timer.nsecsElapsed());
+            }
+            clearSelection();repaint();
+        };
+        run(true,full);run(false,partial);
+        const auto quantile=[](std::vector<qint64> v,double q) {std::sort(v.begin(),v.end());return v[size_t(q*(v.size()-1))]/1e6;};
+        fprintf(stderr,"MyTerm selection raster benchmark moves=%d full_p50=%.3fms full_p95=%.3fms partial_p50=%.3fms partial_p95=%.3fms\n",steps,quantile(full,.5),quantile(full,.95),quantile(partial,.5),quantile(partial,.95));
+        return true;
+    }
+    bool pasteForCodex() {
+        if (retired_ || !session_ || !myterm_foreground_codex(session_.get())) return false;
+        const auto *mime = QApplication::clipboard()->mimeData();
+        if (!mime) return true;
+        for (const auto &format : {QStringLiteral("image/png"), QStringLiteral("image/jpeg"), QStringLiteral("image/webp")}) {
+            if (!mime->hasFormat(format)) continue;
+            const QByteArray data = mime->data(format);
+            if (data.isEmpty()) continue;
+            if (data.size() > 32 * 1024 * 1024) { QApplication::beep(); return true; }
+            if (!attachmentDir_) attachmentDir_ = std::make_unique<QTemporaryDir>(QDir::tempPath()+"/myterm-codex-XXXXXX");
+            if (!attachmentDir_->isValid()) { QApplication::beep(); return true; }
+            const QString suffix = format.section('/', 1);
+            QTemporaryFile file(attachmentDir_->filePath("image-XXXXXX."+suffix));
+            if (!file.open() || file.write(data)!=data.size() || !file.flush()) { QApplication::beep(); return true; }
+            const auto path = file.fileName().toUtf8();
+            file.close();
+            if (sendInput(path)) file.setAutoRemove(false);
+            return true;
+        }
+        paste(); return true;
+    }
+
+    bool sendInput(const QByteArray &bytes, bool returnToBottom = true) {
+        if (!ready() || exited() || bytes.isEmpty()) return false;
+        int rc=myterm_pane_input(paneUi_.get(),session_.get(),reinterpret_cast<const uint8_t*>(bytes.constData()),size_t(bytes.size()),returnToBottom,meta_.display_offset);
+        if(!rc){QApplication::beep();return false;}
+        if(rc==2)refresh();
+        return true;
+    }
+
+    QString visibleText() const {
+        QString result;
+        if (!meta_.cols || !meta_.rows || cells_.size() != static_cast<size_t>(meta_.cols) * meta_.rows)
+            return result;
+        for (uint32_t row = 0; row < meta_.rows; ++row) {
+            for (uint32_t col = 0; col < meta_.cols; ++col) {
+                auto &cell = cells_[static_cast<size_t>(row) * meta_.cols + col];
+                if (cell.flags & MYTERM_SPACER) continue;
+                appendCell(result, cell,graphemes_.store,size_t(row)*meta_.cols+col);
+            }
+            result.append(QLatin1Char('\n'));
+        }
+        return result;
+    }
+
+    bool visibleColoredMarker(QStringView marker) const {
+        if (!meta_.cols || marker.isEmpty()) return false;
+        const size_t len = static_cast<size_t>(marker.size());
+        if (len > meta_.cols) return false;
+        for (uint32_t row = 0; row < meta_.rows; ++row) {
+            for (uint32_t col = 0; col + len <= meta_.cols; ++col) {
+                size_t start = static_cast<size_t>(row) * meta_.cols + col;
+                if (start + len > cells_.size()) return false;
+                bool match = true;
+                for (size_t i = 0; i < len; ++i) {
+                    const auto &cell = cells_[start + i];
+                    const uint32_t c = cell.fg;
+                    if (cell.ch != marker[static_cast<qsizetype>(i)].unicode()
+                        || ((c >> 16) & 0xff) <= ((c >> 8) & 0xff) + 24
+                        || ((c >> 16) & 0xff) <= (c & 0xff) + 24) {
+                        match = false; break;
+                    }
+                }
+                if (match) return true;
+            }
+        }
+        return false;
+    }
+
+    // Only called by --self-test. No ordinary frame is read back or captured.
+    bool visibleGraphicsMarker() {
+        const QImage image = grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+        // The bottom right is an unused grid cell in this fixture, not chrome.
+        if (image.isNull() || image.pixelColor(image.width()-1,image.height()-1) != QColor(Qt::black)) return false;
+        bool raw=false, png=false;
+        for (int y = 0; y < image.height(); ++y) {
+            const uchar *row = image.constScanLine(y);
+            for (int x = 0; x < image.width(); ++x) {
+                const uchar *px = row + x * 4;
+                if (px[0] == 17 && px[1] == 231 && px[2] == 73 && px[3] == 255) raw=true;
+                if (px[0] == 111 && px[1] == 39 && px[2] == 219 && px[3] == 255) png=true;
+                if(raw&&png)return true;
+            }
+        }
+        return false;
+    }
+
+    void copy() {
+        if(retired_)return;
+        syncPending();
+        MytermOwnedBytes bytes{};
+        const auto status=myterm_pane_copy(session_.get(),&bytes);
+        if(status==1&&bytes.len)setClipboardText(QClipboard::Clipboard,QString::fromUtf8(reinterpret_cast<const char*>(bytes.ptr),qsizetype(bytes.len)),myterm_clipboard_serial());
+        else if(status>=2){
+            const QString error=status==2?QStringLiteral("Selected history is no longer retained"):status==3?QStringLiteral("Selection exceeds the 16 MiB clipboard limit"):QStringLiteral("Unable to copy selection");
+            QApplication::beep();QToolTip::showText(mapToGlobal(QPoint(margin,margin)),error,this);
+        }
+        myterm_ui_bytes_free(bytes);
+    }
+    void paste(QClipboard::Mode source = QClipboard::Clipboard) {
+        if(retired_)return;
+        syncPending();
+        const auto text=QApplication::clipboard()->text(source);
+        if(text.size()>maxPasteBytes){QApplication::beep();return;}
+        const auto utf8=text.toUtf8();
+        if(utf8.isEmpty())return;
+        const int rc=myterm_pane_paste(paneUi_.get(),session_.get(),reinterpret_cast<const uint8_t*>(utf8.constData()),size_t(utf8.size()));
+        if(!rc)QApplication::beep();
+        else if(rc==2)refresh();
+    }
+
+    void changeFont(int steps) { if(fontCallback_)fontCallback_(steps);else setFontPoints(fontSize_ + steps); }
+    void setFontPoints(int requested) {
+        if(retired_)return;
+        const int points = std::clamp(requested, 7, 30);
+        if (points == fontSize_) return;
+        fontSize_ = points;
+        if (!isVisible()) return;
+        updateMetrics();
+        updateGeometry();
+        resizeModel();
+        schedulePaint();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override {
+        if(retired_||visualSuspended_)return;
+        // An unrelated expose/cursor/selection damage can reach paint even
+        // after frame dispatch deferred a contended snapshot. Do not turn
+        // that BUSY receipt back into a blocking input synchronization:
+        // paint the previous complete viewport until the unlock edge.
+        if (!fontSet_) updateMetrics();
+        if(snapshotDirty_)refresh(true,true);
+        QPainter painter(this);
+        paintContents(painter,event->region());
+        if(scrollThumbVisible_&&meta_.history_size){
+            auto accent=chromeForegroundOnTerminal(QPalette::Highlight);
+            accent.setAlpha(210);painter.fillRect(scrollThumbRect(),accent);
+        }
+    }
+
+    QColor chromeForegroundOnTerminal(QPalette::ColorRole role)const{
+        // Chrome uses live system roles, not the ANSI palette. A light
+        // system theme's normal text can be dark over the deliberately
+        // black terminal; choose the most contrasting available role.
+        auto color=palette().color(role);
+        const auto luminance=[](const QColor &c){
+            return (54*c.red()+183*c.green()+19*c.blue())/256;
+        };
+        const auto backgroundLuminance=luminance(defaultBg_);
+        if(std::abs(luminance(color)-backgroundLuminance)<80){
+            for(auto alternative:{QPalette::HighlightedText,QPalette::ToolTipText,QPalette::WindowText,QPalette::Highlight}){
+                const auto candidate=palette().color(alternative);
+                if(std::abs(luminance(candidate)-backgroundLuminance)>
+                   std::abs(luminance(color)-backgroundLuminance))color=candidate;
+            }
+        }
+        return color;
+    }
+
+#include "terminal_cells.inc"
+    void paintExitFooter(QPainter &painter,const QRegion &damage) {
+        const QRect footer=exitFooterRect();
+        if (!footer.isEmpty() && damage.intersects(footer)) {
+            painter.setFont(fontSet_->normal);
+            painter.setPen(chromeForegroundOnTerminal(QPalette::Text));
+            const QString status = meta_.exit_code == UINT32_MAX
+                ? QStringLiteral("Shell exited — Enter / Esc / Ctrl+D to close")
+                : QStringLiteral("Shell exited (%1) — Enter / Esc / Ctrl+D to close").arg(meta_.exit_code);
+            const QRect text=footer.adjusted(3,0,-3,0);
+            painter.fillRect(footer,defaultBg_);
+            if(text.width()>0)painter.drawText(text,Qt::AlignLeft|Qt::AlignVCenter,
+                QFontMetrics(fontSet_->normal,this).elidedText(status,Qt::ElideRight,text.width()));
+        }
+    }
+
+    bool event(QEvent *event) override {
+        if(retired_){
+            // ShortcutOverride must be accepted as well as the key itself:
+            // otherwise Qt can dispatch the old key to the window's now
+            // active replacement pane through a shared QAction.
+            switch(event->type()){
+            case QEvent::ShortcutOverride:case QEvent::Shortcut:
+            case QEvent::KeyPress:case QEvent::KeyRelease:
+            case QEvent::MouseButtonPress:case QEvent::MouseButtonRelease:
+            case QEvent::MouseButtonDblClick:case QEvent::MouseMove:
+            case QEvent::Wheel:case QEvent::ContextMenu:case QEvent::InputMethod:
+            case QEvent::UngrabMouse:
+                event->accept();return true;
+            default:break;
+            }
+        }
+        if(event->type()==QEvent::UngrabMouse){if(scrollDragging_)hideScrollThumb();finishMouseGesture();}
+        if(event->type()==QEvent::ContextMenu) {
+            auto *menu=static_cast<QContextMenuEvent*>(event);
+            syncPending();
+            if(menu->reason()==QContextMenuEvent::Mouse) {
+                const bool owned=myterm_pane_context_owned(paneUi_.get(),meta_.mode,meta_.exited,modBits(menu->modifiers()));
+                if(owned){event->accept();return true;}
+            }
+        }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        if (event->type() == QEvent::DevicePixelRatioChange && isVisible()&&!visualSuspended_) {
+            QTimer::singleShot(0, this, [this] {
+                if (!retired_&&isVisible()&&!visualSuspended_) { updateMetrics(); resizeModel(); refresh(); }
+            });
+        }
+#endif
+        return QWidget::event(event);
+    }
+
+    void resizeEvent(QResizeEvent *event) override {
+        QWidget::resizeEvent(event);
+        if (isVisible()&&!visualSuspended_) resizeModel();
+    }
+
+    void hideEvent(QHideEvent *event) override {
+        finishMouseGesture();
+        hideScrollThumb();QWidget::hideEvent(event);
+        if(session_)myterm_set_render_interest(session_.get(),!retired_&&!visualSuspended_&&livePreview_);
+        // Hidden tabs retain only the Rust model, not a duplicate visual grid.
+        std::vector<MytermCell>().swap(cells_);
+        graphemes_.reset();
+        meta_ = {};exitFooterRetry_.clear();
+        if(!retired_&&!visualSuspended_)clearSelection();
+        fontSet_.reset();
+        pruneFontSets();
+        if (!retired_&&session_) requestRenderRelease();
+    }
+
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        if(retired_||visualSuspended_)return;
+        if(session_)myterm_set_render_interest(session_.get(),true);
+        updateMetrics();
+        resizeModel();
+        refresh();
+    }
+
+    void focusInEvent(QFocusEvent *event) override {
+        if(retired_){QWidget::focusInEvent(event);return;}
+        syncPending();
+        QWidget::focusInEvent(event);
+        if(focusCallback_)focusCallback_();
+        myterm_pane_focus_report(session_.get(),1);
+        schedulePaint();
+    }
+
+    void focusOutEvent(QFocusEvent *event) override {
+        if(retired_){QWidget::focusOutEvent(event);return;}
+        syncPending();
+        if(scrollDragging_)hideScrollThumb();finishMouseGesture();
+        myterm_pane_release_keys(paneUi_.get(),session_.get());
+        myterm_pane_focus_report(session_.get(),0);
+        QWidget::focusOutEvent(event);
+        schedulePaint();
+    }
+
+    bool focusNextPrevChild(bool) override { return false; }
+
+    void keyPressEvent(QKeyEvent *event) override {
+        syncPending();const auto mods=event->modifiers();updatePointer(mods);
+        const auto bits=modBits(mods);
+        const bool keypad=mods.testFlag(Qt::KeypadModifier), backtab=event->key()==Qt::Key_Backtab;
+        const auto text=event->text();
+        const auto k=termKey(*event,text,myterm_pane_right_mods(paneUi_.get()),false,meta_.exited);
+        const uint32_t key=k.logical,scalar=event->key()>=0&&event->key()<=0x10ffff?uint32_t(event->key()):0;
+        const auto policy=k.policy;
+        switch(policy){
+        case MYTERM_PANE_CLOSE_EXIT: if(!event->isAutoRepeat()&&exited()&&exitCallback_)exitCallback_();event->accept();return;
+        case MYTERM_PANE_GROUP_NEXT:case MYTERM_PANE_GROUP_PREV:if(groupCallback_){if(!event->isAutoRepeat())groupCallback_(policy==MYTERM_PANE_GROUP_PREV?-1:1);event->accept();return;}break;
+        case MYTERM_PANE_OVERVIEW:if(zoomCallback_){if(!event->isAutoRepeat())zoomCallback_();event->accept();return;}break;
+        case MYTERM_PANE_CODEX_PASTE:if(pasteForCodex()){event->accept();return;}break;
+        case MYTERM_PANE_COPY:copy();event->accept();return;
+        case MYTERM_PANE_PASTE:paste();event->accept();return;
+        case MYTERM_PANE_PRIMARY:paste(QApplication::clipboard()->supportsSelection()?QClipboard::Selection:QClipboard::Clipboard);event->accept();return;
+        case MYTERM_PANE_PAGE_UP:case MYTERM_PANE_PAGE_DOWN:if(session_){const auto before=meta_.display_offset;const int delta=std::max(1,int(meta_.rows)-1);myterm_scroll(session_.get(),policy==MYTERM_PANE_PAGE_UP?delta:-delta);refresh();if(meta_.display_offset!=before)showScrollThumb();}event->accept();return;
+        case MYTERM_PANE_FONT_UP:case MYTERM_PANE_FONT_DOWN:changeFont(policy==MYTERM_PANE_FONT_DOWN?-1:1);event->accept();return;
+        case MYTERM_PANE_IGNORE_EXIT:event->accept();return;
+        default:break;
+        }
+        if(exited()){event->accept();return;}
+        if(!event->key()&&text.size()>1){if(sendInput(text.toUtf8()))clearSelectionDamage();event->accept();return;}
+        const QByteArray original=k.text_kind==MYTERM_NATIVE_TEXT_ORIGINAL?text.toUtf8():QByteArray{};
+        const auto *protocolText=k.text_kind==MYTERM_NATIVE_TEXT_SYNTHESIZED
+            ?k.text_bytes:reinterpret_cast<const uint8_t*>(original.constData());
+        const size_t protocolLen=k.text_kind==MYTERM_NATIVE_TEXT_SYNTHESIZED?k.text_len:size_t(original.size());
+        if(session_&&(k.key||protocolLen)){
+            int rc=myterm_pane_key_send(paneUi_.get(),session_.get(),event->isAutoRepeat()?2:1,k.key,k.mods,k.consumed,k.base,protocolText,protocolLen);
+            if(rc>=0){if(rc>0){if(!myterm_pane_modifier_only(key))clearSelectionDamage();}else QApplication::beep();event->accept();return;}
+            if(myterm_kitty_keyboard_flags(session_.get())){event->accept();return;}
+        }
+        const auto utf8=k.text_kind==MYTERM_NATIVE_TEXT_ORIGINAL?original:text.toUtf8();
+        auto bytes=myterm_pane_legacy_key(key,scalar,bits,meta_.mode,backtab,keypad,reinterpret_cast<const uint8_t*>(utf8.constData()),size_t(utf8.size()));
+        if(bytes.len){if(sendInput(QByteArray::fromRawData(reinterpret_cast<const char*>(bytes.ptr),qsizetype(bytes.len))))clearSelectionDamage();event->accept();}
+        else QWidget::keyPressEvent(event);
+        myterm_ui_bytes_free(bytes);
+    }
+    void keyReleaseEvent(QKeyEvent *event) override {
+        auto mods=event->modifiers();
+        if(event->key()==Qt::Key_Control)mods.setFlag(Qt::ControlModifier,false);
+        if(event->key()==Qt::Key_Shift)mods.setFlag(Qt::ShiftModifier,false);
+        updatePointer(mods);
+        if(event->isAutoRepeat()){event->accept();return;}
+        const auto k=termKey(*event,{},myterm_pane_right_mods(paneUi_.get()),true);
+        if(myterm_pane_key_release(paneUi_.get(),session_.get(),k.key,k.mods)){event->accept();return;}
+        QWidget::keyReleaseEvent(event);
+    }
+    void inputMethodEvent(QInputMethodEvent *event) override {
+        if (!exited() && !event->commitString().isEmpty() && sendInput(event->commitString().toUtf8())) clearSelectionDamage();
+        event->accept();
+    }
+
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override {
+        if (query == Qt::ImCursorRectangle)
+            return QRect(margin + static_cast<int>(meta_.cursor_col) * cellWidth_,
+                         margin + static_cast<int>(meta_.cursor_row) * cellHeight_, cellWidth_, cellHeight_);
+        if (query == Qt::ImEnabled) return true;
+        return QWidget::inputMethodQuery(query);
+    }
+
+    bool beginThumbDrag(QMouseEvent *e){
+        if(scrollThumbVisible_)syncPending();
+        if(!scrollThumbVisible_||e->button()!=Qt::LeftButton||e->position().x()<width()-7||e->position().y()>=scrollTrackHeight()||!meta_.history_size||
+           !myterm_pane_scroll_thumb_allowed(paneUi_.get(),meta_.mode,meta_.exited,modBits(e->modifiers())))return false;
+        const auto thumb=scrollThumbRect();scrollDragging_=true;scrollThumbTimer_.stop();
+        dragOffset_=thumb.contains(e->position().toPoint())?e->position().toPoint().y()-thumb.top():thumb.height()/2;
+        dragScroll(e->position().toPoint().y());e->accept();return true;
+    }
+    void mousePressEvent(QMouseEvent *e) override {
+        if(beginThumbDrag(e))return;
+        if(mouseEventPlan(1,e))e->accept();else QWidget::mousePressEvent(e);
+    }
+    void mouseDoubleClickEvent(QMouseEvent *e) override {if(beginThumbDrag(e))return;if(mouseEventPlan(2,e))e->accept();else QWidget::mouseDoubleClickEvent(e);}
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if(scrollDragging_){
+            if(e->buttons().testFlag(Qt::LeftButton)){dragScroll(e->position().toPoint().y());e->accept();return;}
+            hideScrollThumb();
+        }
+        if(mouseEventPlan(3,e))e->accept();else QWidget::mouseMoveEvent(e);
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override {if(scrollDragging_&&e->button()==Qt::LeftButton){scrollDragging_=false;showScrollThumb();e->accept();return;}if(mouseEventPlan(4,e))e->accept();else QWidget::mouseReleaseEvent(e);}
+    void timerEvent(QTimerEvent *e)override{
+        if(e->timerId()==scrollThumbTimer_.timerId()){hideScrollThumb();return;}
+        if(e->timerId()==selectionScrollTimer_.timerId()){
+            if(!retired_&&isVisible())runMousePlan(mouseEventBase(7,{},QApplication::keyboardModifiers()));
+            else selectionScrollTimer_.stop();
+            return;
+        }
+        QWidget::timerEvent(e);
+    }
+    void wheelEvent(QWheelEvent *e) override {
+        syncPending();if(!ready())return;
+        static_assert(sizeof(MytermPaneMouseEvent)==96&&offsetof(MytermPaneMouseEvent,x)==40,"mouse event ABI");
+        auto m=mouseEventBase(5,e->position(),e->modifiers());
+        m.angle_x=e->angleDelta().x();m.angle_y=e->angleDelta().y();m.pixel_x=e->pixelDelta().x();m.pixel_y=e->pixelDelta().y();
+        // Native continuous Wayland axes carry SynthesizedBySystem;
+        // physical detents carry NotSynthesized even with pixel deltas.
+        if(e->source()==Qt::MouseEventSynthesizedBySystem||e->phase()!=Qt::NoScrollPhase)
+            m.wheel_flags|=MYTERM_WHEEL_PIXEL_SOURCE;
+        if(e->phase()==Qt::ScrollBegin)m.wheel_flags|=MYTERM_WHEEL_GESTURE_BEGIN;
+        if(e->phase()==Qt::ScrollEnd)m.wheel_flags|=MYTERM_WHEEL_GESTURE_END;
+        runMousePlan(m);e->accept();
+    }
+
+private:
+    int exitFooterHeight(bool exiting=false)const{
+        // Extremely short panes keep their sole text row, never cover it.
+        return (exiting||meta_.exited)&&height()>=2*cellHeight_?cellHeight_:0;
+    }
+    QRect exitFooterRect()const{
+        const int h=exitFooterHeight(),top=height()-h;
+        if(!h||top<margin+int(meta_.rows)*cellHeight_)return {};
+        return QRect(0,top,width(),h);
+    }
+    int scrollTrackHeight()const{return std::max(1,height()-exitFooterRect().height());}
+    QRect scrollThumbRect()const{
+        const int h=scrollTrackHeight();
+        const uint64_t total=uint64_t(meta_.history_size)+meta_.rows;
+        const int len=std::clamp<int>(int(uint64_t(h)*meta_.rows/std::max<uint64_t>(1,total)),std::min(12,h),h);
+        const auto travel=h-len;
+        const int y=int(uint64_t(travel)*(meta_.history_size-std::min(meta_.history_size,meta_.display_offset))/std::max(1u,meta_.history_size));
+        return QRect(std::max(0,width()-3),y,3,len);
+    }
+    QRect scrollThumbStrip()const{return QRect(std::max(0,width()-3),0,3,scrollTrackHeight());}
+    void showScrollThumb(){
+        if(!meta_.history_size||width()<12||height()<12||!isVisible()||visualSuspended_||retired_)return;
+        scrollThumbVisible_=true;if(!scrollDragging_)scrollThumbTimer_.start(850,this);
+        schedulePaint(scrollThumbStrip());
+    }
+    void hideScrollThumb(){
+        scrollThumbTimer_.stop();scrollDragging_=false;
+        if(scrollThumbVisible_){scrollThumbVisible_=false;if(isVisible()&&!visualSuspended_&&!retired_)schedulePaint(scrollThumbStrip());}
+    }
+    void dragScroll(int y){
+        if(!ready())return;
+        const auto thumb=scrollThumbRect();const int travel=std::max(1,scrollTrackHeight()-thumb.height());
+        myterm_scroll_fraction(session_.get(),uint32_t(std::clamp(y-dragOffset_,0,travel)),uint32_t(travel));
+        refresh();showScrollThumb();
+    }
+    void updateMetrics() {
+        fontSet_ = sharedFonts(fontSize_, this);
+        pruneFontSets();
+        cellWidth_ = fontSet_->cellWidth;
+        cellHeight_ = fontSet_->cellHeight;
+        baseline_ = fontSet_->baseline;
+    }
+
+#include "terminal_images.inc"
+
+    void resizeModel(bool exiting=false) {
+        if (!ready()) return;
+        const int pw=std::max(1,qRound(cellWidth_*devicePixelRatioF()));
+        const int ph=std::max(1,qRound(cellHeight_*devicePixelRatioF()));
+        if (pw != sentCellWidth_ || ph != sentCellHeight_) {
+            if (myterm_set_cell_size(session_.get(), pw, ph)) {
+                sentCellWidth_ = pw; sentCellHeight_ = ph;
+            }
+        }
+        const int cols = std::clamp((width() - 2 * margin) / cellWidth_, 2, maxCols);
+        const int rows = std::clamp((height() - 2 * margin - exitFooterHeight(exiting)) / cellHeight_, 1, maxRows);
+        if (cols != requestedCols_ || rows != requestedRows_ || exiting) {
+            if (myterm_resize(session_.get(), cols, rows)) {
+                requestedCols_ = cols; requestedRows_ = rows;
+                selection_={};selectionScrollTimer_.stop();
+            }
+        }
+    }
+
+    void syncPending() {
+        if(!snapshotDirty_)return;
+        if(visualSuspended_&&ready()){
+            MytermSnapshot state{};
+            myterm_snapshot(session_.get(),nullptr,0,&state);
+            meta_.mode=state.mode;meta_.exited=state.exited;meta_.exit_code=state.exit_code;
+        }else refresh();
+    }
+    void refresh(bool repaint=true,bool nonblocking=false) {
+        if (!ready() || !isVisible()||visualSuspended_) return;
+        MytermSnapshot current{};
+        std::array<uint64_t,4> rows{};std::array<MytermDamageSpan,maxRows> spans{};
+        const auto previous=meta_;
+        MytermImageDamage graphics{};
+        const auto previousImage=imageRevision_;
+        const int exitCols=std::clamp((width()-2*margin)/cellWidth_,2,maxCols);
+        const int exitRows=std::clamp((height()-2*margin-exitFooterHeight(true))/cellHeight_,1,maxRows);
+        const bool footerRetry=nonblocking&&previous.exited&&exitFooterRetry_.admitted();
+        const auto snapshot=[&](bool force){
+            if(nonblocking)return myterm_try_snapshot_update_graphemes(session_.get(),cells_.data(),cells_.size(),&current,
+                force?0:previous.cols,force?0:previous.rows,rows.data(),spans.data(),force?0:previousImage,&graphics,&graphemes_.store,
+                footerRetry?0:previous.exited,exitCols,exitRows);
+            return myterm_snapshot_update_graphemes(session_.get(),cells_.data(),cells_.size(),&current,
+                force?0:previous.cols,force?0:previous.rows,rows.data(),spans.data(),force?0:previousImage,&graphics,&graphemes_.store);
+        };
+        const auto oldSize=cells_.size();
+        size_t required=snapshot(cells_.empty());
+        if(!nonblocking&&current.exited&&!previous.exited){
+            // Explicit input synchronization retains the synchronous route.
+            resizeModel(true);
+            required=snapshot(true);
+        }
+        if(nonblocking&&required==SIZE_MAX){snapshotDirty_=true;return;}
+        if(required>static_cast<size_t>(maxCols)*maxRows)return;
+        if(required>cells_.size()){
+            cells_.resize(required);required=snapshot(true);
+            if(nonblocking&&(required==SIZE_MAX||required>cells_.size())){
+                // The capacity-only call wrote nothing. Keep the complete
+                // previous snapshot (including its logical vector size).
+                cells_.resize(oldSize);snapshotDirty_=true;
+                // Busy is re-admitted by the background unlock edge. A
+                // second size change needs only one coalesced next frame.
+                if(required!=SIZE_MAX){
+                    if(refreshCallback_)refreshCallback_();
+                    else deferRefresh();
+                }
+                return;
+            }
+            if(required>cells_.size()){cells_.clear();graphemes_.reset();return;}
+        }
+        if(!required || required!=size_t(current.cols)*current.rows)return;
+        snapshotDirty_=false;
+        if(current.exited){
+            const bool firstExit=!previous.exited;
+            const bool exact=current.cols==uint32_t(exitCols)&&current.rows==uint32_t(exitRows);
+            exitFooterRetry_.complete(firstExit,footerRetry,exact);
+            if(nonblocking&&(firstExit||footerRetry)){
+                // A successful reflow admitted real footer geometry in the
+                // same snapshot. On failure retain the actual old dimensions
+                // so a later real widget resize can still admit the target.
+                requestedCols_=int(current.cols);requestedRows_=int(current.rows);
+                selectionScrollTimer_.stop();
+            }
+        }
+        const bool geometry=current.cols!=previous.cols||current.rows!=previous.rows;
+        const bool moved=current.display_offset!=previous.display_offset;
+        const MytermSelection nextSelection{current.selection_visible,current.selection_first,current.selection_last};
+        const QRegion selectionDamage=(geometry||moved)?QRegion{}:selectionChange(nextSelection);
+        selection_=nextSelection;
+        cells_.resize(required);
+        if(cells_.capacity()>8192 && cells_.capacity()>required*3)std::vector<MytermCell>(cells_).swap(cells_);
+        const auto imageRevision=graphics.revision;
+        meta_=current;imageRevision_=imageRevision;updatePointer(QApplication::keyboardModifiers());
+        QRegion damage=selectionDamage;
+        const auto rowDamage=[&](uint32_t y){if(y<current.rows)damage+=QRect(0,margin+int(y)*cellHeight_,width(),cellHeight_);};
+        const auto oldBg=defaultBg_;defaultBg_=rgb(current.default_bg);
+        const bool imagesChanged=(current.has_images||previous.has_images)&&
+            (current.has_images!=previous.has_images||!imageRevision||imageRevision!=previousImage);
+        const bool graphicsFull=imagesChanged&&(current.has_images!=previous.has_images||!imageRevision||graphics.kind==2);
+        if(oldBg!=defaultBg_||geometry||moved||current.exited!=previous.exited||current.exit_code!=previous.exit_code||graphicsFull)damage=rect();
+        else {
+            if(imagesChanged&&graphics.kind==1){
+                const qreal sx=qreal(cellWidth_)/std::max(1,sentCellWidth_),sy=qreal(cellHeight_)/std::max(1,sentCellHeight_);
+                QRectF box(margin+graphics.x0*sx,margin+graphics.y0*sy,(graphics.x1-graphics.x0)*sx,(graphics.y1-graphics.y0)*sy);
+                damage+=box.toAlignedRect().adjusted(-1,-1,1,1).intersected(rect());
+            }
+            const int halo=int(fontSet_->horizontalBleed)+1;
+            for(uint32_t y=0;y<current.rows;++y){const auto span=spans[y];if(span.first>=span.last)continue;
+                const int lo=std::max(0,int(span.first)-halo),hi=std::min(int(current.cols),int(span.last)+halo);
+                damage+=QRect(margin+lo*cellWidth_,margin+int(y)*cellHeight_,(hi-lo)*cellWidth_,cellHeight_);
+            }
+            if(current.cursor_row!=previous.cursor_row||current.cursor_col!=previous.cursor_col||current.cursor_shape!=previous.cursor_shape){
+                const auto cursorDamage=[&](const MytermSnapshot &m) {
+                    if(!m.cursor_shape||m.cursor_row>=current.rows||m.cursor_col>=current.cols)return;
+                    const auto &cell=cells_[size_t(m.cursor_row)*current.cols+m.cursor_col];
+                    // A block cursor redraws its glyph without a cell clip.
+                    // Keep the prior whole-row damage for complex fallback
+                    // glyphs, but narrow ordinary cursor motion and blanks.
+                    if(m.cursor_shape==MYTERM_CURSOR_BLOCK && cell.ch && cell.ch!=' ' && !asciiCell(cell)) {
+                        rowDamage(m.cursor_row);return;
+                    }
+                    const int span=(cell.flags&MYTERM_WIDE)&&m.cursor_col+1<current.cols?2:1;
+                    const int x=margin+int(m.cursor_col)*cellWidth_,y=margin+int(m.cursor_row)*cellHeight_;
+                    const int bleed=m.cursor_shape==MYTERM_CURSOR_BLOCK?int(fontSet_->horizontalBleed)*cellWidth_:0;
+                    damage+=QRect(x-bleed,y,span*cellWidth_+2*bleed,cellHeight_).intersected(rect());
+                };
+                cursorDamage(previous);cursorDamage(current);
+            }
+        }
+        if(scrollThumbVisible_&&(current.history_size!=previous.history_size||moved||geometry)){damage+=scrollThumbStrip();if(!current.history_size)hideScrollThumb();}
+        if(repaint)schedulePaint(damage);
+    }
+
+    static void appendCell(QString &target, const MytermCell &cell,const MytermGraphemes *store=nullptr,size_t index=0) {
+        // No temporary QString per cell, including UTF-16 surrogate pairs.
+        const auto appendScalar=[&target](uint32_t cp) {
+            if(cp<=0xffff&&(cp<0xd800||cp>0xdfff))target.append(QChar(ushort(cp)));
+            else if(cp>=0x10000&&cp<=0x10ffff){target.append(QChar::highSurrogate(cp));target.append(QChar::lowSurrogate(cp));}
+            else target.append(QChar::ReplacementCharacter);
+        };
+        if(cell.flags&MYTERM_GRAPHEME_OVERFLOW){
+            size_t n=0;const auto *suffix=myterm_graphemes_suffix(store,index,&n);
+            if(!suffix||!n){appendScalar(0xfffd);return;}
+            appendScalar(cell.ch?cell.ch:' ');
+            for(auto cp:cell.combining)if(cp)appendScalar(cp);
+            for(size_t i=0;i<n;++i)appendScalar(suffix[i]);
+        }else{
+            appendScalar(cell.ch?cell.ch:' ');
+            for(auto cp:cell.combining)if(cp)appendScalar(cp);
+        }
+    }
+
+    static bool asciiCell(const MytermCell &cell) {
+        return cell.ch >= ' ' && cell.ch <= '~' && !cell.combining[0]
+            && !(cell.flags & (MYTERM_WIDE | MYTERM_SPACER | MYTERM_GRAPHEME_OVERFLOW));
+    }
+
+    std::pair<size_t, size_t> selectionRange() const {
+        return std::minmax(size_t(selection_.anchor),size_t(selection_.end));
+    }
+    bool selected(size_t index) const {
+        if (!selection_.active) return false;
+        const auto [first, last] = selectionRange();
+        return index >= first && index <= last;
+    }
+    static QColor selectionBg(const MytermCell &cell) {
+        // Retain a quarter of an explicitly colored cell background.
+        if(cell.flags&MYTERM_DEFAULT_BG)return QColor(48,48,57);
+        const QColor original=rgb(cell.bg);
+        return QColor((3*48+original.red()+2)/4,(3*48+original.green()+2)/4,(3*57+original.blue()+2)/4);
+    }
+    static QColor selectionFg(const MytermCell &cell) {
+        const QColor original=rgb(cell.fg), bg=selectionBg(cell);
+        const auto luma=[](int r,int g,int b){return (54*r+183*g+19*b+128)>>8;};
+        const int grey=luma(original.red(),original.green(),original.blue());
+        // Desaturate only slightly. Dark ANSI colors are lifted toward white
+        // enough to remain readable on the selected background.
+        int r=(7*original.red()+grey+4)/8,g=(7*original.green()+grey+4)/8,b=(7*original.blue()+grey+4)/8;
+        const int current=luma(r,g,b),floor=std::min(215,std::max(136,luma(bg.red(),bg.green(),bg.blue())+95));
+        if(current<floor){
+            const int d=255-current,n=floor-current;
+            r+=(255-r)*n/d;g+=(255-g)*n/d;b+=(255-b)*n/d;
+        }
+        return QColor(r,g,b);
+    }
+    QColor effectiveFg(size_t index) const {
+        return selected(index)?selectionFg(cells_[index]):rgb(cells_[index].fg);
+    }
+    QColor effectiveBg(size_t index) const {
+        return selected(index)?selectionBg(cells_[index]):rgb(cells_[index].bg);
+    }
+    QRegion rangeRows(std::pair<size_t,size_t> range) const {
+        if(!meta_.cols)return {};
+        const int first=int(range.first/meta_.cols),last=int(range.second/meta_.cols);
+        return QRegion(QRect(0,margin+first*cellHeight_,width(),(last-first+1)*cellHeight_));
+    }
+    void setSelectionFixture(MytermSelection st){selection_=st;}
+    void clearSelection(){myterm_pane_selection_clear(paneUi_.get(),session_.get());selection_={};meta_.selection_state=0;selectionScrollTimer_.stop();}
+    void clearSelectionDamage(){
+        // No selection is the normal typing path: avoid another terminal
+        // mutex acquisition just to clear an already empty model.
+        if(!selection_.active&&!meta_.selection_state&&!selectionScrollTimer_.isActive())return;
+        const QRegion old=selection_.active?rangeRows(selectionRange()):QRegion{};
+        clearSelection();schedulePaint(old);
+    }
+    QRegion selectionChange(const MytermSelection &next)const{
+        const bool active=selection_.active;const auto before=selectionRange();
+        QRegion changed;const std::pair<size_t,size_t> after=std::minmax(size_t(next.anchor),size_t(next.end));
+        if(active&&next.active){
+            if(before.first!=after.first)changed+=rangeRows(std::minmax(before.first,after.first));
+            if(before.second!=after.second)changed+=rangeRows(std::minmax(before.second,after.second));
+        }else if(active)changed=rangeRows(before);else if(next.active)changed=rangeRows(after);
+        return changed;
+    }
+#include "terminal_cursor.inc"
+
+    void updatePointer(Qt::KeyboardModifiers mods) {
+        Qt::CursorShape shape=Qt::ArrowCursor;
+        if(myterm_pane_pointer_local(paneUi_.get(),meta_.exited,modBits(mods)))shape=Qt::IBeamCursor;
+        else switch(meta_.mouse_shape) {
+            case 2:shape=Qt::WhatsThisCursor;break;
+            case 3:shape=Qt::PointingHandCursor;break;
+            case 4:shape=Qt::BusyCursor;break;
+            case 5:shape=Qt::WaitCursor;break;
+            case 6:case 7:shape=Qt::CrossCursor;break;
+            case 8:case 9:shape=Qt::IBeamCursor;break;
+            case 10:shape=Qt::DragLinkCursor;break;
+            case 11:shape=Qt::DragCopyCursor;break;
+            case 12:case 17:shape=Qt::SizeAllCursor;break;
+            case 13:case 14:shape=Qt::ForbiddenCursor;break;
+            case 15:shape=Qt::OpenHandCursor;break;
+            case 16:shape=Qt::ClosedHandCursor;break;
+            case 18:case 21:case 23:case 28:shape=Qt::SizeHorCursor;break;
+            case 19:case 20:case 22:case 29:shape=Qt::SizeVerCursor;break;
+            case 24:case 27:case 30:shape=Qt::SizeBDiagCursor;break;
+            case 25:case 26:case 31:shape=Qt::SizeFDiagCursor;break;
+            default:break;
+        }
+        if(cursor().shape()!=shape)setCursor(shape);
+    }
+    static uint32_t modBits(Qt::KeyboardModifiers m){return (m.testFlag(Qt::ShiftModifier)?1:0)|(m.testFlag(Qt::ControlModifier)?2:0)|(m.testFlag(Qt::AltModifier)?4:0)|(m.testFlag(Qt::MetaModifier)?8:0);}
+    MytermPaneMouseEvent mouseEventBase(uint32_t kind,QPointF pos,Qt::KeyboardModifiers mods)const{
+        MytermPaneMouseEvent m{};m.kind=kind;m.mods=modBits(mods);m.mode=meta_.mode;m.exited=meta_.exited;m.display_offset=meta_.display_offset;
+        m.cols=meta_.cols;m.rows=meta_.rows;m.x=pos.x()-margin;m.y=pos.y()-margin;m.cell_w=std::max(1,cellWidth_);m.cell_h=std::max(1,cellHeight_);
+        m.double_click_ms=QApplication::doubleClickInterval();m.drag_distance=QApplication::startDragDistance();m.generation=meta_.generation;return m;
+    }
+    bool mouseEventPlan(uint32_t kind,QMouseEvent *e){
+        syncPending();
+        if((kind==1||kind==2)&&exitFooterRect().contains(e->position().toPoint()))return true;
+        auto m=mouseEventBase(kind,e->position(),e->modifiers());m.button=uint32_t(e->button());m.buttons=uint32_t(e->buttons().toInt());
+        const bool handled=runMousePlan(m);updatePointer(e->modifiers());return handled;
+    }
+    void finishMouseGesture(){if(!retired_)runMousePlan(mouseEventBase(6,{},QApplication::keyboardModifiers()));}
+    bool runMousePlan(MytermPaneMouseEvent m){
+        MytermPaneMousePlan plan{};std::array<MytermPaneMouseReport,64> reports;
+        int rc=0;
+        for(int attempt=0;attempt<3;++attempt){
+            rc=myterm_pane_mouse(paneUi_.get(),session_.get(),&m,&plan,reports.data(),reports.size());
+            if(rc>=0)break;
+            refresh();
+            m.generation=meta_.generation;m.cols=meta_.cols;m.rows=meta_.rows;m.mode=meta_.mode;m.exited=meta_.exited;m.display_offset=meta_.display_offset;
+            m.cell_w=std::max(1,cellWidth_);m.cell_h=std::max(1,cellHeight_);
+        }
+        if(rc<0){if(m.kind==4||m.kind==7)finishMouseGesture();return true;}
+        if(!rc)return false;
+        if(plan.projection_valid){const auto damage=selectionChange(plan.selection);selection_=plan.selection;schedulePaint(damage);}
+        if(plan.autoscroll){if(!selectionScrollTimer_.isActive())selectionScrollTimer_.start(30,this);}
+        else selectionScrollTimer_.stop();
+        if(plan.focus)setFocus(Qt::MouseFocusReason);
+        if(plan.paste)paste(QApplication::clipboard()->supportsSelection()?QClipboard::Selection:QClipboard::Clipboard);
+        if(plan.zoom)changeFont(plan.zoom);
+        const auto beforeScroll=meta_.display_offset;
+        if((plan.scroll||plan.refresh_required)&&session_)refresh();
+        if(plan.scroll&&beforeScroll!=meta_.display_offset)showScrollThumb();
+        if(plan.return_bottom&&ready()&&!exited()){myterm_scroll_bottom(session_.get());refresh();}
+        if(ready()&&!exited()&&meta_.cols&&meta_.rows){
+            const unsigned w=std::max(1,sentCellWidth_),h=std::max(1,sentCellHeight_);
+            for(uint32_t i=0;i<plan.reports;++i){const auto&r=reports[i];
+                const float x=float(r.x*w/std::max(1,cellWidth_)),y=float(r.y*h/std::max(1,cellHeight_));
+                if(myterm_mouse(session_.get(),r.action,r.button,uint16_t(r.mods),r.pressed,x,y,w,h)<0&&r.action!=MYTERM_MOUSE_MOVE)QApplication::beep();
+            }
+        }
+        return plan.handled;
+    }
+
+    std::function<void(const QRegion &)> damageCallback_;
+    std::function<void()> previewChanged_,refreshCallback_;
+    Session session_;
+    std::unique_ptr<QTemporaryDir> attachmentDir_;
+    QSocketNotifier *notifier_ = nullptr;
+    QPointer<QMenu> contextMenu_;
+    std::function<void()> clipboardRetired_;
+    bool clipboardRetirementReported_=false,renderExitReported_=false;
+    bool retired_=false;
+    QString error_;
+    std::shared_ptr<const FontSet> fontSet_;
+    uint32_t paneId_=0;
+    std::function<void()> zoomCallback_,exitCallback_,focusCallback_,titleCallback_;
+    std::function<void(const QString&,const QString&)> noticeCallback_;
+    QString terminalTitle_;
+    std::function<void(int)> fontCallback_;
+    std::function<void(int)> groupCallback_;
+    QColor defaultBg_ = QColor::fromRgba(background);
+    int fontSize_ = 12;
+    QString run_, glyph_;
+    MytermSnapshot meta_{};
+    std::vector<MytermCell> cells_;
+    GraphemeViewport graphemes_;
+    std::unique_ptr<MytermPaneUi,decltype(&myterm_pane_ui_free)> paneUi_{myterm_pane_ui_new(),myterm_pane_ui_free};
+    MytermSelection selection_{};
+    QBasicTimer selectionScrollTimer_,scrollThumbTimer_;
+    bool scrollThumbVisible_=false,scrollDragging_=false;int dragOffset_=0;
+    int cellWidth_ = 8, cellHeight_ = 16, baseline_ = 12;
+    int requestedCols_ = 80, requestedRows_ = 24;
+    int sentCellWidth_ = 0, sentCellHeight_ = 0;
+    bool snapshotDirty_=false,snapshotQueued_=false,imageRecoveryQueued_=false,visualSuspended_=false,livePreview_=false;
+    uint64_t imageRevision_=0,releaseToken_=0,releaseRetryToken_=0;
+    ExitFooterRetry exitFooterRetry_;
+};
+
+// MyWM's optional clipboard authority is a lease tied to the control
+// connection, not a grant that survives a dropped replacement message. The
+// previous socket is shut down synchronously before switching panes. The only
+// idle resource is the acknowledged socket; no periodic timer, polling or
+// clipboard contents are involved.
+class ClipboardPaneLease final : public QObject {
+public:
+    explicit ClipboardPaneLease(QObject *parent):QObject(parent),notifier_(QSocketNotifier::Read,this){
+        notifier_.setEnabled(false);
+        timer_.setSingleShot(true);
+        connect(&notifier_,&QSocketNotifier::activated,this,[this]{readReady();});
+        connect(&timer_,&QTimer::timeout,this,[this]{
+            if(fd_>=0)failed();else attempt();
+        });
+    }
+    ~ClipboardPaneLease()override{closeSocket();}
+    void select(TerminalView *view,bool refresh=false){
+        const uint32_t pid=view?view->clipboardShell():0;
+        if(!pid)view=nullptr;
+        if(view==desired_&&pid==pid_&&!refresh)return;
+        // Revoke even an in-flight old registration. The compositor checks
+        // EOF on every authorization; no stale lease if its queue is full.
+        closeSocket();desired_=view;pid_=pid;attempts_=0;
+        if(desired_)attempt();
+    }
+private:
+    void closeSocket(){
+        timer_.stop();
+        if(fd_>=0){notifier_.setEnabled(false);::shutdown(fd_,SHUT_RDWR);::close(fd_);fd_=-1;}
+        acknowledged_=false;reply_.clear();
+    }
+    void attempt(){
+        if(!desired_||desired_->clipboardShell()!=pid_||attempts_>=3)return;
+        ++attempts_;
+        fd_=desired_->openClipboardLease();
+        if(fd_<0){failed();return;}
+        notifier_.setSocket(fd_);notifier_.setEnabled(true);
+        timer_.start(750); // only for an outstanding ACK; never repeats idle
+    }
+    void failed(){
+        closeSocket();
+        if(desired_&&desired_->clipboardShell()==pid_&&attempts_<3)
+            timer_.start(attempts_==1?40:150);
+    }
+    void readReady(){
+        if(fd_<0)return;
+        char buf[256];
+        const auto n=::recv(fd_,buf,sizeof(buf),MSG_DONTWAIT);
+        if(n<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR))return;
+        if(n<=0||acknowledged_||reply_.size()+n>1024){failed();return;}
+        reply_.append(buf,qsizetype(n));
+        const auto newline=reply_.indexOf('\n');
+        if(newline<0)return;
+        // Only accept a single response line; no extra application data.
+        const auto response=QJsonDocument::fromJson(reply_.left(newline));
+        if(newline!=reply_.size()-1||!response.isObject()||
+            !response.object().value(QStringLiteral("ok")).toBool()){failed();return;}
+        acknowledged_=true;timer_.stop();reply_.clear();
+        // Keep read notifier active so compositor revocation/HUP invalidates
+        // this local lease. No additional requests on the acknowledged stream.
+    }
+    QPointer<TerminalView> desired_;
+    uint32_t pid_=0;
+    int fd_=-1,attempts_=0;
+    bool acknowledged_=false;
+    QSocketNotifier notifier_;
+    QTimer timer_;
+    QByteArray reply_;
+};
+} // namespace

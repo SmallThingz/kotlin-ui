@@ -11,10 +11,10 @@
 
 namespace smallthingz {
 namespace detail {
-template<QPalette::ColorRole Background, bool OptIn>
+template<QPalette::ColorRole Background, bool OptIn, int Minimum = 24, bool Global = false>
 class ScrollStyle : public QProxyStyle {
- static bool slimBar(const QWidget *w){return qobject_cast<const QScrollBar*>(w) && (!OptIn || w->property("smallthingzSlim").toBool());}
- static constexpr int barExtent=6,thumbMinimum=24;
+ static bool slimBar(const QWidget *w){return Global || (qobject_cast<const QScrollBar*>(w) && (!OptIn || w->property("smallthingzSlim").toBool()));}
+ static constexpr int barExtent=6,thumbMinimum=Minimum;
  static QColor mix(QColor a,QColor b,qreal t){
   return QColor::fromRgbF(a.redF()+(b.redF()-a.redF())*t,a.greenF()+(b.greenF()-a.greenF())*t,a.blueF()+(b.blueF()-a.blueF())*t);
  }
