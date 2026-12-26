@@ -1,7 +1,10 @@
 #pragma once
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QBoxLayout>
+#include <QKeySequence>
+#include <utility>
 #include <QMenu>
 #include <QScrollArea>
 #include <QToolButton>
@@ -12,6 +15,22 @@ enum class Surface { Content, Side, Chrome };
 QColor surface(const QPalette &, Surface);
 int spacing(const QWidget &);
 QIcon systemIcon(const QWidget &, const QString &, QStyle::StandardPixmap);
+
+// Use during setup while host is alive. A menu owns its entries, otherwise
+// host owns them. The host is also the callback context and shortcut target.
+inline auto actionsFor(QWidget &host, Qt::ShortcutContext scope = Qt::WindowShortcut)
+{
+    return [&host, scope](QMenu *menu, const QString &text,
+                          const QKeySequence &key, auto callback) -> QAction * {
+        auto *action = menu ? menu->addAction(text) : new QAction(text, &host);
+        action->setShortcutContext(scope);
+        action->setShortcut(key);
+        QObject::connect(action, &QAction::triggered, &host, std::move(callback));
+        if (menu != &host)
+            host.addAction(action);
+        return action;
+    };
+}
 
 class Panel : public QWidget {
 public:

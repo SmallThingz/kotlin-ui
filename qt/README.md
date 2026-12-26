@@ -67,3 +67,29 @@ See [desktop bindings](../docs/desktop.md) for the generated Close path.
 Keep the MIT notices in the MyTerm chrome and overview headers and distribute
 `include/smallthingz/LICENSE-myted` with the MyTed and shared tooltip and
 scrollbar headers. The source repository also includes the Apache license.
+
+## Menu and keyboard actions
+
+Create a local factory per shortcut scope during widget setup. Each call returns
+the same QAction that the host and optional menu use, so later changes to
+enabled state, alternative shortcuts or checked state apply to both.
+
+```cpp
+const auto action = smallthingz::actionsFor(*this);
+const auto edit = smallthingz::actionsFor(*this, Qt::WidgetShortcut);
+action(file, tr("&Save"), QKeySequence::Save, [this] { save(); });
+action(nullptr, tr("Rename"), QKeySequence(QStringLiteral("F2")),
+       [this] { beginRename(); })->setAutoRepeat(false);
+edit(editMenu, tr("&Undo"), QKeySequence::Undo, [this] { undo(); });
+```
+
+The default is WindowShortcut. Use WidgetShortcut when child fields handle
+their own editing keys, or WidgetWithChildrenShortcut for a pane and its
+descendants. Use an empty sequence for a command without a shortcut.
+Qt keeps the label, mnemonic, menu rendering and shortcut handling.
+
+The factory borrows the host. The menu owns entries created with it, so
+closing and deleting a temporary menu also removes its entries from the host.
+For an action that must survive a popup, create it with nullptr and pass the
+returned pointer to each popup's addAction. Destroying the host disconnects
+its callbacks. Keep any other captured objects alive for the connection.

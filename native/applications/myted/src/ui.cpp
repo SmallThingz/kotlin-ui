@@ -1,4 +1,5 @@
 #include "editor.hpp"
+#include <smallthingz/widgets.hpp>
 #include <smallthingz/sharp_style.hpp>
 #include <smallthingz/surface_palette.hpp>
 #include "icon_theme.hpp"
@@ -1232,20 +1233,9 @@ public:
         auto *selection = menuBar()->addMenu("Se&lection");
         auto *search = menuBar()->addMenu("&Search");
         auto *view = menuBar()->addMenu("&View");
-        auto action = [this](QMenu *m, QString name, QKeySequence key, auto fn) {
-            auto *a = m?m->addAction(name):new QAction(name,this);
-            a->setShortcut(key);
-            addAction(a);
-            connect(a, &QAction::triggered, this, fn);
-            return a;
-        };
-        auto editorAction = [&action](QMenu *m,QString name,QKeySequence key,auto fn){
-            auto *a=action(m,name,key,fn);
-            // Document editing chords are dispatched by Editor, never by
-            // the window while a find/replace/rename field is focused.
-            a->setShortcutContext(Qt::WidgetShortcut);
-            return a;
-        };
+        const auto action = smallthingz::actionsFor(*this);
+        // Editor dispatches document chords. Leave focused search and rename fields alone.
+        const auto editorAction = smallthingz::actionsFor(*this, Qt::WidgetShortcut);
         action(view, "Document info", QKeySequence("Ctrl+I"), [this] { documentInfo(); });
         action(file, "New", QKeySequence::New, [this] { add(); });
         action(file, "Open...", QKeySequence::Open, [this] { open(); });
