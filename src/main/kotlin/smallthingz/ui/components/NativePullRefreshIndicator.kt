@@ -17,8 +17,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import smallthingz.ui.animation.core.Animatable
+import smallthingz.ui.animation.core.AnimationSpec
 import smallthingz.ui.animation.view.ViewColorTransition
 import kotlin.math.abs
 import kotlin.math.max
@@ -93,13 +95,51 @@ class NativePullRefreshSurface(
     }
 }
 
+/** Keep the requested opacity across attachments, but never carry over a partial fade. */
+internal class PullRefreshInk(
+    private val scope: CoroutineScope,
+    private var target: Float,
+    private val invalidate: () -> Unit,
+) {
+    private class Attachment(parent: CoroutineScope, alpha: Float) {
+        val scope = CoroutineScope(parent.coroutineContext + Job(parent.coroutineContext[Job]))
+        val motion = Animatable(alpha)
+    }
+
+    private var attachment: Attachment? = null
+    val value: Float get() = attachment?.motion?.value ?: target
+
+    fun attach() {
+        if (attachment == null) attachment = Attachment(scope, target)
+    }
+
+    fun bind(alpha: Float, effects: AnimationSpec<Float>) {
+        if (target == alpha) return
+        target = alpha
+        val current = attachment ?: return
+        // Animatable retains velocity across reversals within this attachment.
+        current.scope.launch {
+            current.motion.animateTo(alpha, effects) {
+                if (attachment === current) invalidate()
+            }
+        }
+    }
+
+    fun detach() {
+        val previous = attachment ?: return
+        attachment = null
+        // A queued reversal may coexist with an active fade. Retire both.
+        previous.scope.cancel()
+    }
+}
+
 class NativePullRefreshArrowView(
     context: Context,
     private var density: Float,
     private var style: NativePullRefreshIndicatorStyle,
     private var color: Int,
     initialProgress: Float,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
 ) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         style = Paint.Style.STROKE
@@ -113,9 +153,10 @@ class NativePullRefreshArrowView(
     private var startAngle = 0f
     private var endAngle = 0f
     private var arrowScale = 0f
-    private var targetAlpha = if (progress >= 1f) 1f else style.pullingAlpha
-    private val inkAlpha = Animatable(targetAlpha)
-    private var inkJob: Job? = null
+    private val ink = PullRefreshInk(scope, arrowAlpha(), ::invalidate)
+
+    private fun arrowAlpha() = if (progress >= 1f) 1f else style.pullingAlpha
+
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
         ViewCompat.setScreenReaderFocusable(this, true)
@@ -154,20 +195,15 @@ class NativePullRefreshArrowView(
         invalidate()
     }
 
-    private fun updateInkTarget() {
-        val alpha = if (progress >= 1f) 1f else style.pullingAlpha
-        if (targetAlpha != alpha) {
-            targetAlpha = alpha
-            // Animatable's mutator performs source cancellation with its current velocity.
-            inkJob = scope.launch {
-                inkAlpha.animateTo(alpha, style.effects) { invalidate() }
-            }
-        }
+    private fun updateInkTarget() = ink.bind(arrowAlpha(), style.effects)
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ink.attach()
     }
 
     override fun onDetachedFromWindow() {
-        inkJob?.cancel()
-        inkJob = null
+        ink.detach()
         super.onDetachedFromWindow()
     }
 
@@ -178,7 +214,7 @@ class NativePullRefreshArrowView(
         val cy = height / 2f
         bounds.set(cx - radius, cy - radius, cx + radius, cy + radius)
         paint.color = (color and 0x00ffffff) or
-            (((Color.alpha(color) * inkAlpha.value + .5f).toInt().coerceIn(0, 255)) shl 24)
+            (((Color.alpha(color) * ink.value + .5f).toInt().coerceIn(0, 255)) shl 24)
         val save = canvas.save()
         val arrowWidth = style.arrowWidthDp * density * arrowScale
         val arrowHeight = style.arrowHeightDp * density * arrowScale
