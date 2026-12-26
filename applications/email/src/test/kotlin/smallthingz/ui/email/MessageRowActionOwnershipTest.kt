@@ -15,6 +15,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import smallthingz.ui.R
 import smallthingz.ui.components.NativeColorScheme
@@ -23,6 +24,8 @@ import smallthingz.ui.components.NativeColorScheme
 @Config(sdk = [35])
 @LooperMode(LooperMode.Mode.PAUSED)
 class MessageRowActionOwnershipTest {
+    // Header wrapping uses the measured widths of the styled subject and timestamp.
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun timestampStaysAtEndAsOneRowMovesBetweenWidths() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         try {
