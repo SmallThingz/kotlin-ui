@@ -19,7 +19,7 @@ internal fun MainActivity.storageSettings() {
     val body = column()
     val recipe = NativeUiAppearance.Default.groupSurfaces.settingsGroup
     val colors = palette
-    val categoryColors = listOf(colors.primary, colors.tertiary, colors.secondary, colors.outline, colors.onSurface, colors.onSurfaceVariant)
+    val categoryColors = ManagedMailStorage.Category.entries.map { EmailStorageChart.categoryColor(it.ordinal, colors) }
     val spacing = NativeUiAppearance.Default.settingsSelectors.retentionSection
     var current: ManagedMailStorage.Snapshot? = null
     var category: ManagedMailStorage.Category? = null
@@ -99,7 +99,12 @@ internal fun MainActivity.storageSettings() {
             val categories = group()
             for (entry in ManagedMailStorage.Category.entries) {
                 val count = snapshot.items.count { it.category == entry }
-                categories.row(entry.label, "$count item(s)", size(snapshot.totals.getValue(entry)),
+                val quantity = when (count) {
+                    0 -> if (snapshot.partial) "No items found in partial scan" else "No items"
+                    1 -> "1 item"
+                    else -> "$count items"
+                }
+                categories.row(entry.label, quantity, size(snapshot.totals.getValue(entry)),
                     icon = glyph(Glyph.Folder, categoryColors[entry.ordinal]),
                     onClick = if (!working) ({ category = entry; page = 0; render() }) else null)
             }
@@ -109,8 +114,10 @@ internal fun MainActivity.storageSettings() {
                 val last = ((entries.size - 1).coerceAtLeast(0)) / pageSize
                 page = page.coerceIn(0, last)
                 val items = group()
-                items.row(selected.label, if (entries.isEmpty()) "No items" else "Showing ${page * pageSize + 1}–${minOf(entries.size, (page + 1) * pageSize)} of ${entries.size}",
-                    onClick = { category = null; page = 0; render() })
+                items.row(selected.label, if (entries.isEmpty()) {
+                    if (snapshot.partial) "No items found in partial scan" else "No items"
+                } else "Showing ${page * pageSize + 1}–${minOf(entries.size, (page + 1) * pageSize)} of ${entries.size}")
+                items.row("Hide items", onClick = { category = null; page = 0; render() })
                 entries.drop(page * pageSize).take(pageSize).forEach { item ->
                     val date = android.text.format.DateFormat.getDateFormat(this).format(Date(item.modifiedMillis))
                     val detail = if (item.removable) "$date • Tap to remove cached copy" else "$date • Protected"

@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import smallthingz.ui.email.ReaderPane
 import smallthingz.ui.components.NativeText
 import smallthingz.ui.components.NativeTextStyle
 
@@ -27,17 +28,30 @@ internal fun JSONObject.canForwardOriginal(): Boolean {
     return originalSourceId()!=null && source.optLong("size",-1) in 1L..(12L*1024*1024)
 }
 
-internal suspend fun loadMessageSource(page: JSONObject, format: String): JSONObject =
+internal suspend fun loadMessageSource(page: JSONObject, format: String,
+    pane: ReaderPane? = null, knownLook: String = "default"): JSONObject =
     withContext(MailEngine.worker) {
         val id = requireNotNull(page.originalSourceId())
         val payloads = arrayOfNulls<ByteArray>(3)
         val request = JSONObject().put("action", "message-source").put("id", id).put("path", format)
+        if (format == "responsive-html") {
+            val target=requireNotNull(pane)
+            request.put("width",target.width).put("dark",target.dark).put("look",knownLook)
+        }
         val result = JSONObject(MailEngine.page(request.toString(), payloads))
         check(result.optLong("id", -1) == id)
         when (format) {
             "plain" -> {
                 payloads[0]?.let { result.put("body", it.decodeToString()) }
                 check(result.has("body"))
+            }
+            "responsive-html" -> {
+                check(result.optString("look").length in 1..416 && result.opt("unchanged") is Boolean)
+                if (!result.getBoolean("unchanged")) {
+                    payloads[0]?.let { result.put("body", it.decodeToString()) }
+                    payloads[1]?.let { result.put("rich", it.decodeToString()) }
+                    check(result.has("body") && result.has("rich"))
+                }
             }
             "headers" -> check(result.has("headers"))
             "forward-attachment" -> {

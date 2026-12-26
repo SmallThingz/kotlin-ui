@@ -43,9 +43,6 @@ private val accountTones = listOf(
 internal fun accountTone(email: String) =
     accountTones[(email.trim().lowercase().hashCode() and Int.MAX_VALUE) % accountTones.size]
 
-/** Nullable values mean the server has not verified that account count. */
-data class MailAccountCounts(val unread: Long? = null, val starred: Long? = null, val observedAtMillis: Long? = null)
-
 /** The account action and folder heading each own their existing toolbar anchor. */
 class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
     private val context = toolbar.context
@@ -128,13 +125,12 @@ class NativeMailDrawer(private val toolbar: NativeMailToolbar) : AutoCloseable {
         fun visible(value: Long?) = value?.takeIf { it >= 0 }?.let { numbers.format(it) } ?: "—"
         (row.getChildAt(0) as NativeBadge).setContent(context.getDrawable(R.drawable.ic_mark_email_unread), visible(counts.unread))
         (row.getChildAt(1) as NativeBadge).setContent(context.getDrawable(R.drawable.message_list_star_filled), visible(counts.starred))
-        val unread = counts.unread?.takeIf { it >= 0 }?.let { "${numbers.format(it)} Inbox unread" } ?: "Inbox unread count unavailable"
-        val starred = counts.starred?.takeIf { it >= 0 }?.let { "${numbers.format(it)} starred" } ?: "Starred count unavailable"
+        val spoken = counts.spokenCounts(numbers)
         val observed = counts.observedAtMillis?.takeIf { it > 0 }?.let {
             android.text.format.DateUtils.formatDateTime(context, it,
                 android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_SHOW_TIME)
         }
-        val description = if (observed == null) "$unread, $starred" else "$unread, $starred, last checked $observed"
+        val description = if (observed == null) spoken else "$spoken, last checked $observed"
         return NativeDropdownOptionContent(leading, row, description)
     }
 

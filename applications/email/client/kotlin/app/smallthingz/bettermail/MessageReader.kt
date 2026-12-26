@@ -6,6 +6,11 @@ import smallthingz.ui.email.ReaderPrintAdmission
 import smallthingz.ui.email.ReaderActionScope
 import smallthingz.ui.email.admittedReaderPage
 import smallthingz.ui.email.RendererLease
+import smallthingz.ui.email.ReaderLinkStyle
+import smallthingz.ui.email.ReaderPane
+import smallthingz.ui.email.ReaderResponsiveReceipt
+import androidx.core.graphics.ColorUtils
+import kotlinx.coroutines.delay
 import android.content.Intent
 import android.text.TextUtils
 import android.text.format.DateUtils
@@ -176,6 +181,13 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         get() = forwardJobs.current
         set(value) { forwardJobs.current=value }
     private var showPlain = false
+    // One alternate body, never a cache of all looks. A key always describes
+    // the retained HTML/fallback, not an in-flight response.
+    private var responsiveLook = "default"
+    private var responsiveBody: String? = null
+    private var responsiveRich = false
+    private var responsivePane: ReaderPane? = null
+    private var responsivePending: Job? = null
     private var pending: Job? = null
     private var payload: Payload? = null
     private var documentInset = -1
@@ -329,12 +341,14 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         val page = activePage(ReaderActionScope.Presentation) ?: return
         val epoch=viewEpoch
         val rich = page.label("rich")
-        if (rich.isEmpty() || page.originalSourceId() == null || formatPending?.isActive == true) return
+        if ((rich.isEmpty() && !page.optBoolean("responsive")) || page.originalSourceId() == null || formatPending?.isActive == true) return
         if (showPlain) {
             resetBody()
             showPlain = false
             updateFormatAction()
-            renderBody(rich, true, true)
+            val body=responsiveBody ?: rich.ifEmpty { page.label("body") }
+            renderBody(body, if(responsiveBody!=null)responsiveRich else rich.isNotEmpty(), true)
+            scheduleResponsiveLook()
             return
         }
         // Switching back to the already retained HTML is presentation-only.
@@ -349,6 +363,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             try {
                 val result = loadMessageSource(page, "plain")
                 if (activePage() !== page || epoch!=viewEpoch) return@launch
+                retireResponsiveRequest()
                 resetBody()
                 showPlain = true
                 renderBody(result.getString("body"), false, false)
@@ -378,10 +393,12 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
             if (previous !== page) {
                 formatPending?.cancel(); formatPending = null
                 forwardPending?.cancel(); forwardPending = null
+                retireResponsiveRequest()
             }
             updateFormatAction()
             images.isVisible = !showPlain && payload?.missing == true
             images.isEnabled = pending?.isActive != true
+            scheduleResponsiveLook()
             return
         }
         reset()
@@ -399,6 +416,90 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         metadata.contentDescription = listOf(recipient.text, date.text, "Message details").filter { it.isNotEmpty() }.joinToString(", ")
         val rich = page.label("rich")
         renderBody(rich.ifEmpty { page.label("body") }, rich.isNotEmpty(), true)
+        scheduleResponsiveLook()
+    }
+
+    private fun pane(): ReaderPane? = if (width <= dp(32)) null else ReaderPane(
+        (width / density - 32f).toInt().coerceIn(1, 16384),
+        ColorUtils.calculateLuminance(colors.surface) < 0.5)
+
+    // Coalesce drag-resize/repeated layouts. The engine work is passive local
+    // projection, and is never queued while a real mail operation is busy.
+    internal fun scheduleResponsiveLook() {
+        if (!sourceJobsReady || showPlain || formatPending?.isActive == true ||
+            !ui.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val page=activePage() ?: return
+        if (!page.optBoolean("responsive")) return
+        val id=page.originalSourceId() ?: return
+        val target=pane() ?: return
+        if (target==responsivePane) return
+        retireResponsiveRequest()
+        responsivePane=target
+        val receipt=ReaderResponsiveReceipt(page,id,viewEpoch,target,responsiveLook)
+        responsivePending=ui.lifecycleScope.launch {
+            val job=coroutineContext[Job]
+            // A discarded response/failure only releases the exact in-flight
+            // owner. A later natural layout/display/resume may try again.
+            // Never schedule a timer or clear the replacement's pane latch.
+            fun releaseFailed(){
+                if(receipt.ownsRequest(current,viewEpoch,responsivePane,responsivePending,job)){
+                    responsivePane=null
+                    responsivePending=null
+                }
+            }
+            delay(100)
+            fun admits()=receipt.admits(activePage(),current?.originalSourceId(),viewEpoch,pane(),responsiveLook,
+                !showPlain && formatPending?.isActive!=true && ui.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            if (!admits()) {
+                releaseFailed()
+                return@launch
+            }
+            try {
+                val result=loadMessageSource(page,"responsive-html",target,receipt.look)
+                if (!admits()) {
+                    releaseFailed()
+                    return@launch
+                }
+                val look=result.getString("look")
+                if (result.getBoolean("unchanged")) {
+                    check(look==responsiveLook)
+                    return@launch
+                }
+                check(look!=responsiveLook)
+                val rich=result.label("rich")
+                val body=rich.ifEmpty { result.getString("body") }
+                val isRich=rich.isNotEmpty()
+                val previousRich=page.label("rich")
+                val retained=responsiveBody ?: previousRich.ifEmpty { page.label("body") }
+                val sameBody=body==retained && isRich==(if(responsiveBody!=null)responsiveRich else previousRich.isNotEmpty())
+                responsiveLook=look
+                // Reuse the original/previous String if it represents this look. No
+                // second decoded body or WebView load for an identical projection.
+                responsiveBody=if(look=="default" && isRich==previousRich.isNotEmpty() &&
+                    body==previousRich.ifEmpty { page.label("body") }) null else if(sameBody)retained else body
+                responsiveRich=isRich
+                if(sameBody)return@launch
+                // Preserve reading position and never carry remote-image consent
+                // over to URLs from a different responsive look.
+                val offset=if(plain.isVisible) plain.scrollY else browser?.let {
+                    if(it.alpha>0f)it.scrollY else restoreOffset
+                } ?: 0
+                resetBody()
+                restoreOffset=offset
+                renderBody(body,isRich,true)
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){releaseFailed() /* Keep the last admitted passive presentation. */}
+            finally{
+                if(receipt.ownsRequest(current,viewEpoch,responsivePane,responsivePending,job))
+                    responsivePending=null
+            }
+        }
+    }
+
+    private fun retireResponsiveRequest() {
+        responsivePending?.cancel()
+        responsivePending=null
+        responsivePane=null
     }
 
     private fun renderBody(body: String, rich: Boolean, hasHeaderPrefix: Boolean) {
@@ -407,8 +508,17 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         if (!rich && body.length <= 8192) {
             text.text = if (hasHeaderPrefix) body.substringAfter("\n\n") else body
             plain.isVisible = true
+            val offset=restoreOffset
+            val owner=current
+            val epoch=viewEpoch
+            val look=responsiveLook
+            val plainFormat=showPlain
             plain.scrollTo(0, 0)
             requestLayout()
+            if(offset>0)plain.post {
+                if(current===owner && viewEpoch==epoch && responsiveLook==look && showPlain==plainFormat &&
+                    plain.isVisible && payload==null && restoreOffset==offset)plain.scrollTo(0,offset)
+            }
             return
         }
         pending = ui.lifecycleScope.launch {
@@ -424,6 +534,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
+        scheduleResponsiveLook()
         if (width == 0 || (!plain.isVisible && payload == null) || header.height == documentInset) return
         documentInset = header.height
         if (plain.isVisible) {
@@ -441,7 +552,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
         val prefix = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
           <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';img-src data:">
           <style>body{background:${color(colors.surface)};color:${color(colors.onSurface)};font:16px/1.5 sans-serif;
-          margin:0 16px 24px;padding-top:${inset}px;overflow-wrap:anywhere}a{color:${color(colors.primary)}}
+          margin:0 16px 24px;padding-top:${inset}px;overflow-wrap:anywhere}${ReaderLinkStyle.css(colors.primary)}
           img{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}td,th{padding:5px 9px;text-align:start}
           th{background:${color(colors.surfaceContainerHigh)}}</style><body>"""
         revision++
@@ -455,6 +566,7 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     // again with exactly that object. Modal sheets do not hide the reader.
     fun retireView() {
         viewEpoch++
+        retireResponsiveRequest()
         val oldForward=forwardJobs.retire()
         val oldFormat=formatJobs.retire()
         oldForward?.cancel()
@@ -470,6 +582,9 @@ internal class MessageReader(private val ui: MainActivity) : FrameLayout(ui) {
     private fun reset() {
         retireView()
         showPlain = false
+        responsiveLook="default"
+        responsiveBody=null
+        responsiveRich=false
         resetBody()
     }
 

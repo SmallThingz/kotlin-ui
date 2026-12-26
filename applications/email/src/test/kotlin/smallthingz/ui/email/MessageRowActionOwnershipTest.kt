@@ -23,6 +23,33 @@ import smallthingz.ui.components.NativeColorScheme
 @Config(sdk = [35])
 @LooperMode(LooperMode.Mode.PAUSED)
 class MessageRowActionOwnershipTest {
+    @Test fun timestampStaysAtEndAsOneRowMovesBetweenWidths() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val row = NativeMessageItemView(activity, NativeColorScheme.fallback(false), intArrayOf(Color.BLUE),
+                onOpen = {}, onSelect = {}, onStar = {}, onSeen = {})
+            activity.setContentView(row)
+            row.bind(NativeMessageItemView.Message(0, "A longer synthetic subject for the reading list",
+                "Library", "", "", false, false, attachments = true, threadCount = 12),
+                false, "Wednesday 11:59 PM")
+            val date = row.findViewById<View>(R.id.message_list_date)
+            val title = row.findViewById<View>(R.id.message_list_first_line)
+            val header = date.parent as View
+            for (dp in listOf(320, 720, 320)) {
+                val width = (dp * activity.resources.displayMetrics.density).toInt()
+                row.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                row.layout(0, 0, width, row.measuredHeight)
+                assertTrue(title.width > 0 && date.width > 0)
+                assertEquals(header.width - header.paddingRight, date.right)
+                assertEquals(dp == 320, date.top >= title.bottom)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun sameIdRebindCancelsOldGestureAndCurrentActionsRemainUsable() {
         val first = Any()
         val second = Any()

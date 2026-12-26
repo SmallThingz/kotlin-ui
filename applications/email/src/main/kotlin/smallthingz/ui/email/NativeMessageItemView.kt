@@ -189,6 +189,7 @@ class NativeMessageItemView(
         }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(4) })
         header.addView(label(boldWhenUnread(stamp), null).apply {
             id = R.id.message_list_date
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_END
         }, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
 
         val secondLine = LinearLayout(context).apply {
@@ -223,12 +224,6 @@ class NativeMessageItemView(
             action = { boundAction(onStar) },
         )
 
-    }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        header.narrowRow = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
-            MeasureSpec.getSize(widthMeasureSpec) < dp(header.narrowDp)
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 
     private fun bindSwipe(row: View) {
@@ -583,15 +578,6 @@ private fun rowTextStyle(large: Boolean): NativeTextStyle = NativeTextStyle(
  * Narrow rows with a truncated first line place the metadata below it. Both lines follow RTL.
  */
 private class MessageRowHeader(context: Context) : ViewGroup(context) {
-    val narrowDp = 320
-    private val minimumTitleEm = 8
-    private fun stackTitle(title: MessageRowText, room: Int): Boolean {
-        if (!narrowRow || room >= title.textSize * minimumTitleEm || title.text.isEmpty()) return false
-        val width = Layout.getDesiredWidth(title.text, title.paint) + title.compoundPaddingLeft + title.compoundPaddingRight
-        return width > room
-    }
-
-    var narrowRow = false
     private var stacked = false
     private var metadataTop = 0
     private var metadataBaseline = 0
@@ -611,7 +597,9 @@ private class MessageRowHeader(context: Context) : ViewGroup(context) {
         val title = getChildAt(2) as MessageRowText
         val date = getChildAt(5) as MessageRowText
         val titleRoom = (remaining - (title.layoutParams as MarginLayoutParams).marginEnd).coerceAtLeast(0)
-        stacked = stackTitle(title, titleRoom)
+        stacked = shouldStackMailHeader(titleRoom, title.textSize) {
+            Layout.getDesiredWidth(title.text, title.paint) + title.compoundPaddingLeft + title.compoundPaddingRight
+        }
         val dateLines = if (stacked) Int.MAX_VALUE else 1
         val dateLinesChanged = date.maxLines != dateLines
         if (dateLinesChanged) date.maxLines = dateLines

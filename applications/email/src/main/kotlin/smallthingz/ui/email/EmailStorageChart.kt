@@ -100,12 +100,14 @@ class EmailStorageChart(context: Context) : View(context) {
     }
 
     companion object {
-        fun categoryColor(index: Int, colors: NativeColorScheme): Int = when (index % 5) {
+        fun categoryColor(index: Int, colors: NativeColorScheme): Int = when (index % 6) {
             0 -> colors.primary
             1 -> colors.tertiary
             2 -> colors.secondary
             3 -> colors.outline
-            else -> colors.onSurface
+            4 -> colors.onSurface
+            // The sixth managed category otherwise repeats the first at the ring seam.
+            else -> colors.onSurfaceVariant
         }
     }
 }

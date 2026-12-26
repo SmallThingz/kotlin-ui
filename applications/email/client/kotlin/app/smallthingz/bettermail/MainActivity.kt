@@ -106,7 +106,7 @@ class MainActivity : AppCompatActivity() {
     private val content by lazy { FrameLayout(this) }
     private val empty by lazy { column().apply { gravity = Gravity.CENTER } }
     private val mailboxGesture by lazy {
-        MailboxPullRefresh(this, ::canRefreshMailbox, { !list.canScrollVertically(-1) }, ::refresh)
+        MailboxPullRefresh(this, { model.page.value }, ::canRefreshMailbox, { !list.canScrollVertically(-1) }, ::refresh)
     }
     private val actionFonts by lazy { createFontFamilyResolver(this) }
     private val connect by lazy {
@@ -370,6 +370,10 @@ class MainActivity : AppCompatActivity() {
         empty.addView(NativeText(this, palette.pageControls).apply {
             text = message
             gravity = Gravity.CENTER
+            // The empty-state label can own TalkBack focus instead of the list.
+            ViewCompat.addAccessibilityAction(this, "Refresh messages") { _, _ ->
+                if (canRefreshMailbox()) { refresh(); true } else false
+            }
         })
     }
 
@@ -537,7 +541,7 @@ class MainActivity : AppCompatActivity() {
             page.optJSONObject("original")?.let { original ->
                 action("Save as .eml") { documents.save(original) }
             }
-            val format = if (page.originalSourceId() != null && page.label("rich").isNotEmpty()) {
+            val format = if (page.originalSourceId() != null && (page.label("rich").isNotEmpty() || page.optBoolean("responsive"))) {
                 toolbar.menu.add(0, actionId++, 0, "Show plain text").apply {
                     setOnMenuItemClickListener { reader().toggleFormat(); true }
                 }
@@ -796,6 +800,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         app.smallthingz.bettermail.mcp.McpTools.foreground = java.lang.ref.WeakReference(this)
+        web?.let { reader -> reader.post { reader.scheduleResponsiveLook() } }
     }
 
     override fun onPause() {

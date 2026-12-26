@@ -18,6 +18,7 @@ import kotlin.math.roundToInt
  * their own gestures; a canceled or multi-touch gesture never syncs. */
 internal class MailboxPullRefresh(
     context: MainActivity,
+    private val currentPage: () -> Any,
     private val canStart: () -> Boolean,
     private val atTop: () -> Boolean,
     private val onRefresh: () -> Unit,
@@ -36,7 +37,8 @@ internal class MailboxPullRefresh(
     private var pointer = -1
     private var startX = 0f
     private var startY = 0f
-    private var eligible = false
+    private var startedOn: Any? = null
+    private val eligible get() = startedOn != null && startedOn === currentPage()
     private var dragging = false
     private var fraction = 0f
 
@@ -50,12 +52,12 @@ internal class MailboxPullRefresh(
         pointer = event.getPointerId(0)
         startX = event.x
         startY = event.y
-        eligible = canStart() && atTop()
+        if (canStart() && atTop()) startedOn = currentPage()
     }
 
     fun cancelPull() {
         pointer = -1
-        eligible = false
+        startedOn = null
         dragging = false
         fraction = 0f
         indicator.visibility = View.INVISIBLE
