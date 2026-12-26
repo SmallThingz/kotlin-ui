@@ -9,6 +9,7 @@ import smallthingz.ui.components.NativeButtonTouchTarget
 import smallthingz.ui.components.NativeForeground
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.components.NativeMaterialButtonView
+import smallthingz.ui.components.NativeSwipeDismissLayout
 import kotlin.math.roundToInt
 
 /** Main controls become a bounded browser disclosure without changing their retained content. */
@@ -64,8 +65,12 @@ class ReverbBrowserChromeControlsScroll(context: Context, private var theme: Rev
 
 /** Transient tab-close feedback; expiry and whether Undo is still valid are host state. */
 class ReverbBrowserChromeUndoNotice(context: Context, theme: ReverbTheme, message: String,
-    undoLabel: String, onUndo: () -> Unit,
+    undoLabel: String, onUndo: () -> Unit, onDismiss: (() -> Unit)?,
 ) : ReverbBrowserPanelLayout(context) {
+    constructor(context: Context, theme: ReverbTheme, message: String, undoLabel: String, onUndo: () -> Unit) :
+        this(context, theme, message, undoLabel, onUndo, null)
+
+    private val swipe = NativeSwipeDismissLayout(context)
     private var callback: (() -> Unit)? = onUndo
     private val button = NativeMaterialButtonView(context, ReverbDesign.appearance.buttons.text,
         theme.density, theme.fontResolver, onClick = ::undo).apply {
@@ -75,17 +80,20 @@ class ReverbBrowserChromeUndoNotice(context: Context, theme: ReverbTheme, messag
     private val density = theme.density.density
     init {
         val recipe = ReverbDesign.appearance.groupSurfaces.settingsGroup
-        addView(recipe.create(context, ReverbTextSurface::invalidate).apply {
+        swipe.bindDismissal(this, onDismiss)
+        swipe.addView(recipe.create(context, ReverbTextSurface::invalidate).apply {
             recipe.bind(this, theme.palette)
             val row = ReverbBrowserPanelSettingRow(context, theme, ReverbBrowserPanelSetting(message)).apply {
                 titleView.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
                 setAccessory(NativeButtonTouchTarget(button))
             }
             addRow(row, NativeGroupLayout.LayoutParams(-1, -2))
-        }, LayoutParams(-1, -2))
+        }, FrameLayout.LayoutParams(-1, -2))
+        addView(swipe, LayoutParams(-1, -2))
     }
     private fun undo() {
-        if (!panelClosed && button.browserPanelAdmitsInput() && !panelClosed) callback?.invoke()
+        if (!panelClosed && button.browserPanelAdmitsInput() && !panelClosed)
+            callback?.let { swipe.runNoticeAction(it) }
     }
     fun attachToContentHost(host: FrameLayout, bottomObstructionPx: Int) {
         check(!panelClosed)
@@ -103,7 +111,7 @@ class ReverbBrowserChromeUndoNotice(context: Context, theme: ReverbTheme, messag
     }
     override fun close() {
         if (panelClosed) return
-        super.close(); callback = null; button.close()
+        super.close(); swipe.bindDismissal(this, null); callback = null; button.close()
         (parent as? FrameLayout)?.removeView(this)
     }
     private fun dp(value: Int) = (value * density).roundToInt()

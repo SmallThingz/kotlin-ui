@@ -2,6 +2,7 @@ package smallthingz.ui.reverb
 
 import smallthingz.ui.components.NativeGroupLayout
 import smallthingz.ui.components.NativeFeedbackTone
+import smallthingz.ui.components.NativeSwipeDismissLayout
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
@@ -13,7 +14,7 @@ import kotlin.math.roundToInt
  * Owner retains LibraryUndoNotice.window/deletionState and places this at BottomCenter with
  * 16dp horizontal and12dp vertical outer padding. This card never owns that full-screen hit box.
  */
-class ReverbLibraryUndoCard(context: Context, private var environment: ReverbEnvironment, inputRoot: View) : ViewGroup(context) {
+class ReverbLibraryUndoCard(context: Context, private var environment: ReverbEnvironment, inputRoot: View) : NativeSwipeDismissLayout(context) {
     private val surfaceStyle = environment.appearance.groupSurfaces.feedback
     private val surface = surfaceStyle.create(context, ReverbTextSurface::invalidate)
     private val row = LibraryUndoRow(context, environment, inputRoot)
@@ -25,7 +26,7 @@ class ReverbLibraryUndoCard(context: Context, private var environment: ReverbEnv
     fun bind(value: ReverbEnvironment, message: String, undoLabel: String, onUndo: () -> Unit) {
         environment = value
         val ink = surfaceStyle.bind(surface, value.palette, NativeFeedbackTone.INFO)
-        row.bind(value, message, undoLabel, ink, onUndo)
+        row.bind(value, message, undoLabel, ink) { runNoticeAction(onUndo) }
         requestLayout()
     }
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

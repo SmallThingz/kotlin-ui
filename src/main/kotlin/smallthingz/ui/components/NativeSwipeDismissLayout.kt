@@ -1,0 +1,265 @@
+package smallthingz.ui.components
+
+import android.content.Context
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
+import kotlin.math.abs
+
+/** The horizontal axis owns a gesture only after slop; vertical movement and
+ * long presses are never reclassified into a dismissal later in that press. */
+internal enum class NativeNoticeSwipePhase {
+    Idle, Pending, Dragging, Rejected;
+    fun move(dx: Float, dy: Float, slop: Float, beforeLongPress: Boolean): NativeNoticeSwipePhase {
+        if (this != Pending) return this
+        if (!beforeLongPress || (abs(dy) > slop && abs(dy) >= abs(dx))) return Rejected
+        return if (abs(dx) > slop && abs(dx) > abs(dy) * 1.25f) Dragging else this
+    }
+    fun dismiss(dx: Float, dy: Float, vx: Float, vy: Float,
+                distance: Float, slop: Float, fling: Float): Boolean =
+        this == Dragging && abs(dx) > abs(dy) * 1.25f &&
+            (abs(dx) >= distance ||
+                (abs(dx) >= slop * 2f && abs(vx) >= fling && abs(vx) > abs(vy) &&
+                    ((vx > 0f) == (dx > 0f))))
+}
+
+/** A retained, gesture-dismissible transient notice. The owner supplies a
+ * notice identity and removes/hides it on dismissal. No expiry, background
+ * work, or Undo semantics live in this view. A stable key survives rebinding;
+ * a new key cancels any held press before admitting the replacement. */
+open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), NativeInputGate {
+    private val config = ViewConfiguration.get(context)
+    private val slop = config.scaledTouchSlop.toFloat()
+    private val density = resources.displayMetrics.density
+    private val fling = maxOf(config.scaledMinimumFlingVelocity * 4f, 350f * density)
+    private var phase = NativeNoticeSwipePhase.Idle
+    private var velocity: VelocityTracker? = null
+    private var downX = 0f
+    private var downY = 0f
+    private var downTime = 0L
+    private var pointer = -1
+    private var childStream = false
+    private var ignoreUntilDown = false
+    private var interceptHeld = false
+    private var draggedChild: View? = null
+    private var restingX = 0f
+    private var escapeHeld = false
+    private var escapeRevision = -1L
+    private var bound = false
+    private var key: Any? = null
+    private var consumed = false
+    private var revision = 0L
+    private var dismissAction: (() -> Unit)? = null
+    final override val acceptsNativeInput get() = !consumed
+
+    init {
+        filterTouchesWhenObscured = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    fun bindDismissal(key: Any?, onDismiss: (() -> Unit)?) {
+        val replaced = !bound || this.key != key
+        val disabled = dismissAction != null && onDismiss == null
+        if (replaced) {
+            bound = true
+            this.key = key
+            consumed = false
+            revision++
+        }
+        // Publish the new binding before invoking any child cancellation.
+        // A nested rebind must never be overwritten by this older callback.
+        dismissAction = onDismiss.takeUnless { consumed }
+        if (replaced || disabled) abortTouch()
+        updateDismissAccessibility()
+    }
+
+    /** Mutually exclude an admitted owner action and a swipe on this notice.
+     * Legacy unbound views retain their existing owner-side action semantics. */
+    fun runNoticeAction(action: () -> Unit): Boolean {
+        if (!presentAndAdmitted()) return false
+        if (bound) {
+            consumed = true
+            dismissAction = null
+            val accepted = ++revision
+            abortTouch()
+            updateDismissAccessibility()
+            if (revision != accepted) return false
+        }
+        action()
+        return true
+    }
+
+    private fun presentAndAdmitted(): Boolean =
+        isEnabled && isShown && isAttachedToWindow && hasWindowFocus() && acceptsNativeInput() &&
+            !consumed
+
+    private fun canSwipe() = dismissAction != null && presentAndAdmitted()
+    private fun dismiss(): Boolean {
+        val action = dismissAction ?: return false
+        return runNoticeAction(action)
+    }
+
+    private fun updateDismissAccessibility() {
+        importantForAccessibility = if (dismissAction != null && !consumed)
+            IMPORTANT_FOR_ACCESSIBILITY_YES else IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (dismissAction != null && !consumed) {
+            // A parent action, not a second visible button or a merged child
+            // node: screen readers retain the ordinary message and Undo action.
+            info.isDismissable = true
+            info.isFocusable = true
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS)
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean =
+        if (action == AccessibilityNodeInfo.ACTION_DISMISS) dismiss()
+        else super.performAccessibilityAction(action, arguments)
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_ESCAPE) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && canSwipe()) {
+            if (event.repeatCount == 0) {
+                escapeHeld = true
+                escapeRevision = revision
+            }
+            return true
+        }
+        if (event.action == KeyEvent.ACTION_UP && escapeHeld) {
+            escapeHeld = false
+            if (!event.isCanceled && escapeRevision == revision) dismiss()
+            escapeRevision = -1L
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun trusted(event: MotionEvent) = onFilterTouchEventForSecurity(event) &&
+        event.flags and (MotionEvent.FLAG_WINDOW_IS_OBSCURED or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) == 0
+
+    private fun cancelChild(event: MotionEvent?) {
+        if (!childStream) return
+        childStream = false // callbacks can replace the notice synchronously
+        val cancel = if (event != null) MotionEvent.obtain(event)
+            else MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, downX, downY, 0)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+    }
+
+    private fun stopTracking() {
+        velocity?.recycle()
+        velocity = null
+        draggedChild?.translationX = restingX
+        draggedChild = null
+        if (interceptHeld) {
+            interceptHeld = false
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+        phase = NativeNoticeSwipePhase.Idle
+        pointer = -1
+    }
+
+    private fun abortTouch(event: MotionEvent? = null) {
+        ignoreUntilDown = true
+        escapeRevision = -1L
+        stopTracking()
+        cancelChild(event)
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            abortTouch()
+            ignoreUntilDown = false
+        }
+        if (ignoreUntilDown || consumed) return true
+        if (!trusted(event) || action == MotionEvent.ACTION_CANCEL ||
+            (velocity != null && (event.pointerCount != 1 || event.getPointerId(0) != pointer || !canSwipe()))) {
+            abortTouch(event)
+            return true
+        }
+
+        val before = revision
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = event.x
+            downY = event.y
+            downTime = event.downTime
+            if (event.pointerCount == 1 && canSwipe() &&
+                (event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE ||
+                    event.buttonState and MotionEvent.BUTTON_PRIMARY != 0)) {
+                phase = NativeNoticeSwipePhase.Pending
+                pointer = event.getPointerId(0)
+                velocity = VelocityTracker.obtain()
+            }
+            childStream = true
+        }
+        velocity?.addMovement(event)
+        val dx = event.x - downX
+        val dy = event.y - downY
+        if (action == MotionEvent.ACTION_MOVE && phase == NativeNoticeSwipePhase.Pending) {
+            phase = phase.move(dx, dy, slop, event.eventTime - downTime < ViewConfiguration.getLongPressTimeout())
+            if (phase == NativeNoticeSwipePhase.Dragging) {
+                // The child (including Undo) receives one CANCEL and never
+                // the swipe's UP, even if it requested no interception.
+                cancelChild(event)
+                if (revision != before || ignoreUntilDown) return true
+                parent?.requestDisallowInterceptTouchEvent(true)
+                interceptHeld = true
+                draggedChild = getChildAt(0)
+                restingX = draggedChild?.translationX ?: 0f
+            } else if (phase == NativeNoticeSwipePhase.Rejected) {
+                velocity?.recycle()
+                velocity = null
+            }
+        }
+        if (phase == NativeNoticeSwipePhase.Dragging) {
+            if (action == MotionEvent.ACTION_MOVE) draggedChild?.translationX = restingX + dx
+            if (action == MotionEvent.ACTION_UP) {
+                val tracker = velocity
+                tracker?.computeCurrentVelocity(1000, config.scaledMaximumFlingVelocity.toFloat())
+                val distance = maxOf(slop * 2f, minOf(width * .35f, 96f * density))
+                val commit = canSwipe() && phase.dismiss(dx, dy,
+                    tracker?.getXVelocity(pointer) ?: 0f, tracker?.getYVelocity(pointer) ?: 0f,
+                    distance, slop, fling)
+                stopTracking()
+                ignoreUntilDown = true
+                if (commit && revision == before) dismiss()
+            }
+            return true
+        }
+
+        val tracking = phase == NativeNoticeSwipePhase.Pending
+        if (action == MotionEvent.ACTION_UP) {
+            childStream = false
+            stopTracking()
+        }
+        val handled = super.dispatchTouchEvent(event)
+        return handled || tracking
+    }
+
+    override fun onCancelPendingInputEvents() {
+        abortTouch()
+        super.onCancelPendingInputEvents()
+    }
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) abortTouch()
+    }
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) abortTouch()
+    }
+    override fun onDetachedFromWindow() {
+        abortTouch()
+        super.onDetachedFromWindow()
+    }
+}
