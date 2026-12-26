@@ -2531,7 +2531,20 @@ static int linewiseClipboardSmoke() {
 static int smoke() {
     {
         Editor colors;colors.resize(320,180);colors.setPlainText(QString("line of text\n").repeated(400));
-        colors.show();colors.moveCursor(QTextCursor::Start);QApplication::processEvents();
+        colors.show();colors.moveCursor(QTextCursor::Start);
+        // Initial exposure queues a refresh. Drain it before injecting synthetic
+        // format slices so a pending document refresh cannot supersede them.
+        QDeadlineTimer deadline(2000);
+        auto ready = [&] {
+            return colors.windowHandle() && colors.windowHandle()->isExposed()
+                && colors.highlight->revisionStyled() && !colors.highlight->visualWorkPending();
+        };
+        while (!ready() && !deadline.hasExpired())
+            QApplication::processEvents(QEventLoop::AllEvents, 2);
+        if (!ready()) {
+            fprintf(stderr, "Foreground repaint setup timed out before initial styling\n");
+            return 141;
+        }
         if(!colors.highlight->verifyForegroundRepaintGating())return 141;
         fprintf(stderr,"MyTed visible syntax repaint gating PASS\n");
     }
@@ -2727,6 +2740,12 @@ static int smoke() {
     c.setPosition(0);
     e.setTextCursor(c);
     e.addNext();
+    if (e.textCursor().selectionStart() != 0 || e.textCursor().selectionEnd() != 5 || !e.extra.isEmpty())
+        return 11;
+    QKeyEvent next(QEvent::KeyPress, Qt::Key_D, Qt::ControlModifier);
+    QApplication::sendEvent(&e, &next);
+    if (e.extra.size() != 1 || e.extra[0].anchor != 6 || e.extra[0].pos != 11)
+        return 11;
     QKeyEvent key(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier, "x");
     QApplication::sendEvent(&e, &key);
     if (e.toPlainText() != "x x")
