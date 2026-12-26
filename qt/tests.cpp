@@ -1,4 +1,7 @@
+#include <smallthingz/chrome.hpp>
+#include <smallthingz/overview.hpp>
 #include <smallthingz/widgets.hpp>
+#include <QProxyStyle>
 #include <QApplication>
 #include <QListWidget>
 #include <QPainter>
@@ -11,6 +14,43 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setStyle("Fusion");
     using namespace smallthingz;
+    QWidget owner;
+    ChromeMenu popup(&owner);
+    popup.addAction("Open");
+    owner.show();
+    popup.show();
+    app.processEvents();
+    auto oldRules = popup.styleSheet();
+    auto theme = app.palette();
+    theme.setColor(QPalette::Window, QColor(20, 40, 60));
+    theme.setColor(QPalette::WindowText, QColor(220, 240, 160));
+    app.setPalette(theme);
+    refreshTooltipPalette(theme);
+    for (int i=0; i<4; ++i) app.processEvents();
+    CHECK(!popup.chromeRefreshPending() && popup.styleSheet() != oldRules);
+    CHECK(popup.grab().toImage().pixelColor(2,2).rgb() == QColor(32,52,66).rgb());
+    CHECK(QToolTip::palette().color(QPalette::Inactive, QPalette::ToolTipBase).rgb()
+          == QColor(32,52,66).rgb());
+    popup.hide();
+    app.setPalette(app.style()->standardPalette());
+
+    OverviewViewport view{{106,80}, 20, 60};
+    QList<QRect> cards{{0,0,100,60}, {0,60,100,60}, {0,120,100,60}};
+    CHECK(view.visibleRange(cards) == std::make_pair(1,2));
+    CHECK(view.indexAt(cards,{0,20}) == 1 && view.indexAt(cards,{100,20}) == -1);
+    CHECK(view.indexAt(cards,{0,19}) == -1);
+    CHECK(view.closeRect(view.map(cards[1])) == QRect(81,20,19,19));
+    CHECK(view.closeRect({0,0,12,12}).isEmpty());
+    QScrollBar bar;
+    auto slim = new OverviewScrollStyle;
+    slim->setParent(&bar);
+    bar.setStyle(slim);
+    bar.setRange(0,120);
+    bar.resize(view.scrollWidth(),60);
+    auto pixels = bar.grab().toImage();
+    bar.setValue(120);
+    CHECK(view.scrollWidth() == 6 && !pixels.isNull() && pixels != bar.grab().toImage());
+
     Panel panel(Surface::Chrome);
     auto palette = panel.palette();
     auto before = panel.grab().toImage().pixel(1, 1);
@@ -37,7 +77,20 @@ int main(int argc, char **argv)
     CHECK(area.widget() == content && area.widgetResizable());
     QListWidget list;
     QMenu menu;
+    QProxyStyle custom;
+    QListWidget customList;
+    QMenu customMenu;
+    customList.setStyle(&custom);
+    customMenu.setStyle(&custom);
+    const auto frame = customList.frameShape();
+    compact(customList);
+    compact(customMenu);
+    CHECK(customList.style() == &custom && customMenu.style() == &custom);
+    CHECK(customList.frameShape() == frame);
     compact(list);
+    const auto firstStyle = list.style();
+    compact(list);
+    CHECK(list.style() == firstStyle);
     compact(menu);
     CHECK(list.verticalScrollMode() == QAbstractItemView::ScrollPerPixel);
     CHECK(list.style() != app.style() && menu.style() != app.style());

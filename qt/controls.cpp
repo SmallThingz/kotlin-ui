@@ -1,4 +1,5 @@
 #include <smallthingz/widgets.hpp>
+#include <QApplication>
 #include <QEvent>
 #include <QPainter>
 #include <QProxyStyle>
@@ -101,19 +102,24 @@ private:
     }
 };
 
-void apply(QWidget &widget)
+bool apply(QWidget &widget)
 {
     if (dynamic_cast<CompactStyle *>(widget.style()))
-        return;
+        return true;
+    // QProxyStyle owns its base. Never take ownership of a borrowed style.
+    if (widget.testAttribute(Qt::WA_SetStyle) || widget.style() != QApplication::style()
+        || dynamic_cast<QProxyStyle *>(widget.style()))
+        return false;
     auto style = new CompactStyle;
     style->setParent(&widget);
     widget.setStyle(style);
+    return true;
 }
 }
 
 void compact(QAbstractItemView &view)
 {
-    apply(view);
+    if (!apply(view)) return;
     view.setFrameShape(QFrame::NoFrame);
     view.setMouseTracking(true);
     view.setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);

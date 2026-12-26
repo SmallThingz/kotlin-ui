@@ -12,7 +12,7 @@ See [showcase.cpp](showcase.cpp) for a menu and scrolling list.
 
 - Use `Panel` for content, side panels or chrome. It paints from its current palette. Its box layout uses a quarter of the font height for gaps and margins.
 - Use `IconButton` with a translated label, theme icon name and standard fallback.
-- Call `compact` on individual menus or item views using the application style. It installs a widget-owned proxy for Qt-drawn items. Native platform menus and custom delegates that paint independently may bypass it. Views keep native scrollbars and scroll by pixel.
+- Call `compact` on individual menus or item views using the application style. It leaves explicitly styled widgets, stylesheet wrappers and application proxy styles alone. Otherwise it installs a widget-owned proxy for Qt-drawn items. Native platform menus and custom delegates that paint independently may bypass it. Views keep native scrollbars and scroll by pixel.
 - Call `scrollContent` for ordinary widgets. The scroll area takes ownership and replaces any existing content.
 
 Run from the repository root.
@@ -23,3 +23,40 @@ cmake --build build/qt
 (cd build/qt && ctest --output-on-failure)
 ./build/qt/showcase
 ```
+
+For qmake, include `qt/widgets.pri` from the source checkout.
+Use `<smallthingz/chrome.hpp>` for a palette-aware `ChromeMenu` with
+a fixed icon gutter. Call `refreshTooltipPalette` only from the application
+when it wants to adjust global tooltips. Use `<smallthingz/overview.hpp>`
+for `OverviewScrollStyle` and `OverviewViewport`. Supply sorted content
+rectangles and the current scroll offset. The application owns the card
+model, preview rendering and actions.
+
+## Optional desktop chrome
+
+Include `<smallthingz/sharp_style.hpp>` and install a
+`smallthingz::SharpMenuStyle` on QApplication with a fresh base style from
+QStyleFactory. The proxy owns its base. Menus use sharp rendering globally.
+Call `smallthingz::useSlimBar(bar)` and `smallthingz::useFlatTabs(tabs)` before
+layout to opt individual controls in. Native widgets keep input handling.
+`WindowMenuBar` supports dragging and maximizing from unused space.
+
+`ChromePalette` preserves native Window when it differs from Base and adds
+contrast when the two coincide. Call `refreshTooltipPalette` on palette changes.
+The separate `system_palette.hpp` offers an opt-in MyWM KDE fallback.
+These headers need Qt Widgets and C++17 only. See include/smallthingz/LICENSE-myted.
+
+The two menu approaches can be included together. Call `refreshTooltipPalette`
+after setting the application style and whenever the palette changes. It uses
+the sharp chrome color under `SharpMenuStyle` and the panel chrome otherwise.
+The shared scrollbar draws over Window in the overview and Base in the sharp style.
+
+Include `<smallthingz/chrome_metrics.hpp>` for `smallthingz::ChromeMetrics::from`.
+Pass logical small and toolbar icon sizes followed by sidebar and toolbar font
+heights. Keep the source tree layout when vendoring. The MyFM implementation
+and its MIT notice live under `native/applications/myfm`.
+
+See [desktop bindings](../docs/desktop.md) for the generated Close path.
+Keep the MIT notices in the MyTerm chrome and overview headers and distribute
+`include/smallthingz/LICENSE-myted` with the MyTed and shared tooltip and
+scrollbar headers. The source repository also includes the Apache license.
