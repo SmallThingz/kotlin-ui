@@ -13,6 +13,8 @@
 #include <linux/magic.h>
 #include <sys/socket.h>
 #include <fcntl.h>
+#include <time.h>
+#include <limits>
 #include <unistd.h>
 
 // QListView's static icon layout must still support a real native drag.
@@ -240,7 +242,15 @@ struct DragLease {
     QTemporaryDir dir{QDir(ramRoot.isEmpty()?QDir::tempPath():ramRoot).filePath("myfm-drag-XXXXXX")};
     QString core;
     int root=-1;
-    bool cleanupAttempted=false;
+    bool cleanupAttempted=false, preserveOnDestroy=false;
+    qint64 retireDeadline=0;
+    static constexpr qint64 retentionMs=30*60*1000;
+    static qint64 monotonicMs(){
+        timespec now{};
+        if(::clock_gettime(CLOCK_MONOTONIC,&now)!=0||now.tv_sec<0||
+           now.tv_sec>(std::numeric_limits<qint64>::max()-retentionMs-999)/1000)return -1;
+        return qint64(now.tv_sec)*1000+qint64(now.tv_nsec)/1000000;
+    }
     quint64 budget=0, used=0;
     int nodeBudget=0, nodes=0;
     explicit DragLease(QString program):core(std::move(program)){
@@ -265,6 +275,33 @@ struct DragLease {
             .arg(qlonglong(now.st_ctim.tv_sec)).arg(qlonglong(now.st_ctim.tv_nsec)).arg(qulonglong(now.st_size)).arg(qulonglong(now.st_mode));
         return {"batch","delete",QString::fromUtf8(QJsonDocument(QJsonArray{id}).toJson(QJsonDocument::Compact)),dir.path()};
     }
+    // A detached cleanup helper may only retire the same private root via
+    // its original parent and exact metadata, never a replacement path.
+    QJsonObject retirementRecord()const{
+        if(retireDeadline<=0||exportIdentity().isEmpty())return {};
+        const QFileInfo info(dir.path());
+        const auto leaf=QFile::encodeName(info.fileName()),parentPath=QFile::encodeName(info.absolutePath());
+        const auto basePath=ramRoot.isEmpty()?QDir::tempPath():ramRoot;
+        if(!info.isAbsolute()||QFile::decodeName(leaf)!=info.fileName()||
+           QFile::decodeName(parentPath)!=info.absolutePath()||info.canonicalFilePath()!=dir.path()||
+           info.absolutePath()!=QDir::cleanPath(basePath))return {};
+        const int parent=::open(parentPath.constData(),O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(parent<0)return {};
+        struct stat held{},named{},base{};
+        const bool baseKnown=::fstat(parent,&base)==0&&S_ISDIR(base.st_mode)&&
+            ((base.st_uid==::geteuid()&&(base.st_mode&07777)==0700)||
+             (ramRoot.isEmpty()&&base.st_uid==0&&(base.st_mode&07777)==01777));
+        const bool valid=baseKnown&&::fstat(root,&held)==0&&
+            ::fstatat(parent,leaf.constData(),&named,AT_SYMLINK_NOFOLLOW)==0&&S_ISDIR(named.st_mode)&&
+            named.st_uid==::geteuid()&&(named.st_mode&07777)==0700&&held.st_dev==named.st_dev&&
+            held.st_ino==named.st_ino&&base.st_dev==named.st_dev;
+        ::close(parent);
+        if(!valid)return {};
+        const auto identity=QString("%1:%2:%3:%4:%5:%6").arg(qulonglong(named.st_dev)).arg(qulonglong(named.st_ino))
+            .arg(qlonglong(named.st_ctim.tv_sec)).arg(qlonglong(named.st_ctim.tv_nsec)).arg(qulonglong(named.st_size)).arg(qulonglong(named.st_mode));
+        const auto parentIdentity=QString("%1:%2").arg(qulonglong(base.st_dev)).arg(qulonglong(base.st_ino));
+        return {{"path",dir.path()},{"identity",identity},{"parent",parentIdentity},{"deadline",QString::number(retireDeadline)}};
+    }
     bool cleanup(){
         cleanupAttempted=true;
         const auto args=cleanupArgs();if(args.isEmpty())return false;
@@ -274,10 +311,11 @@ struct DragLease {
         return process.exitStatus()==QProcess::NormalExit&&process.exitCode()==0;
     }
     ~DragLease(){
-        // On app shutdown only, let the same unprivileged identity-checked
-        // cleanup finish asynchronously. Never retry a failed cleanup which
-        // may have encountered a mount; its directory is recoverable.
-        if(!cleanupAttempted){const auto args=cleanupArgs();if(!args.isEmpty()){
+        // Unaccepted/incomplete exports still retire promptly. Accepted
+        // leases are transferred by DragLeases; if admission failed they
+        // are deliberately preserved rather than breaking a recipient.
+        // Never retry a failed identity-checked cleanup.
+        if(!cleanupAttempted&&!preserveOnDestroy){const auto args=cleanupArgs();if(!args.isEmpty()){
             QProcess process;process.setProgram(core);process.setArguments(args);
             process.setStandardOutputFile(QProcess::nullDevice());process.setStandardErrorFile(QProcess::nullDevice());
             process.startDetached();
@@ -314,6 +352,25 @@ public:
         return manager;
     }
     explicit DragLeases(QObject*parent):QObject(parent){}
+    ~DragLeases()override{
+        // QDrag acceptance does not mean the other app has opened the URI.
+        // Retire the original deadline even if the source app exits.
+        // There is one bounded cleanup-only helper, no manifest file,
+        // periodic wake, or persistent server. Failed transfer preserves.
+        QJsonArray records;QString program;
+        for(const auto&lease:retained){
+            lease->preserveOnDestroy=true;
+            if(program.isEmpty())program=lease->core;
+            if(lease->core!=program||records.size()>=8)continue;
+            const auto record=lease->retirementRecord();if(!record.isEmpty())records.append(record);
+        }
+        if(program.isEmpty()||records.isEmpty())return;
+        QProcess process;process.setProgram(program);
+        process.setArguments({"archive-retire-leases",QString::fromUtf8(QJsonDocument(records).toJson(QJsonDocument::Compact))});
+        process.setWorkingDirectory(QStringLiteral("/"));
+        process.setStandardOutputFile(QProcess::nullDevice());process.setStandardErrorFile(QProcess::nullDevice());
+        (void)process.startDetached();
+    }
     std::shared_ptr<DragLease> begin(const QString&core){
         if(preparing||retained.size()+cleaningCount>=8)return {};
         quint64 used=cleaningBytes;int nodes=cleaningNodes;
@@ -327,10 +384,12 @@ public:
     void finish(std::shared_ptr<DragLease> lease,bool accepted){
         preparing=false;
         if(!accepted){const auto bytes=lease->budget;const auto nodes=lease->nodeBudget;clean(std::move(lease),bytes,nodes);return;}
+        const auto now=DragLease::monotonicMs();
+        lease->retireDeadline=now<0?0:now+DragLease::retentionMs;
         retained.append(lease);
         // Temporary directories stay private and reachable beyond QDrag::exec.
         // Do not evict a successful export just to admit the next drag.
-        QTimer::singleShot(std::chrono::minutes(30),this,[this,lease]()mutable{const auto bytes=lease->used;const auto nodes=lease->nodes;retained.removeOne(lease);clean(std::move(lease),bytes,nodes);});
+        QTimer::singleShot(std::chrono::milliseconds(DragLease::retentionMs),Qt::PreciseTimer,this,[this,lease]()mutable{const auto bytes=lease->used;const auto nodes=lease->nodes;retained.removeOne(lease);clean(std::move(lease),bytes,nodes);});
     }
 };
 struct ArchiveDragItem { QString uri,name; bool directory=false; QString identity; };
