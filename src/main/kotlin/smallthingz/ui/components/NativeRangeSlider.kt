@@ -137,12 +137,17 @@ class NativeRangeSlider(
         if (preview) onRangePreview?.invoke(lower, upper)
     }
 
+    // Focus and preview listeners can synchronously rebind or move the track,
+    // including on UP when no later event will check the original coordinates.
+    private fun stillOwnsEdit(owner: Edit): Boolean {
+        if (edit !== owner) return false
+        if (canEdit(owner.thumb) && !owner.pointerMappingChanged()) return true
+        cancelInteraction()
+        return false
+    }
+
     private fun finish(owner: Edit) {
-        if (edit !== owner) return
-        if (!canEdit(owner.thumb)) {
-            cancelInteraction()
-            return
-        }
+        if (!stillOwnsEdit(owner)) return
         retire()
         if (bound == draft) return
         bound = draft
@@ -260,8 +265,12 @@ class NativeRangeSlider(
                     cancelInteraction()
                     return false
                 }
-                thumb.requestFocus()
-                if (edit === owner) thumb.move(target)
+                if (edit !== owner) return true
+                if (!thumb.isFocused) {
+                    thumb.requestFocus()
+                    if (!stillOwnsEdit(owner)) return true
+                }
+                thumb.move(target)
                 if (released) finish(owner)
             }
         }

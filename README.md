@@ -1,5 +1,7 @@
 # SmallThingz UI
 
+The [Qt 6 Widgets library](qt/) lives alongside the Kotlin library.
+
 Kotlin library for retained Android Views, text, layout, and animation, with
 an inline View DSL in `smallthingz.ui.dsl`. It requires neither Compose nor
 the Material3 UI runtime.

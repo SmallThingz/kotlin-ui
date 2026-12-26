@@ -25,6 +25,7 @@ class NativePendingListPosition(restored: NativeListSavedPosition?) {
 
     /** LazyListMeasure clamps only against the item count used by the actual measure pass. */
     fun pendingForPlacement(itemCount: Int, indexOfKey: ((String) -> Int)? = null): NativeListSavedPosition? {
+        if (itemCount <= 0) return null
         pendingKey?.let { key ->
             val index = indexOfKey?.invoke(key) ?: return null
             if (index !in 0 until itemCount) {
@@ -33,9 +34,8 @@ class NativePendingListPosition(restored: NativeListSavedPosition?) {
                 return null
             }
             // Resolve the accepted identity against the catalog used by this actual layout.
-            pending = NativeListSavedPosition(index, 0)
+            return pending?.copy(firstVisibleItemIndex = index)
         }
-        if (itemCount <= 0) return null
         val value = pending ?: return null
         return if (value.firstVisibleItemIndex >= itemCount) NativeListSavedPosition(itemCount - 1, 0)
         else value

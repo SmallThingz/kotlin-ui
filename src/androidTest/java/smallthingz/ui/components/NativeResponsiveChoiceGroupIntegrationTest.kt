@@ -61,7 +61,12 @@ class NativeResponsiveChoiceGroupIntegrationTest {
 
     private class Choices(context: Context, theme: ControlTheme) : InjectResponsiveChoiceGroup(
         context, theme, "Choices", "Expand choices", "Collapse choices", minimumColumnWidthDp = 0f) {
+        var expansionWrites = 0
         public override var choicesExpanded = false
+            set(value) {
+                expansionWrites++
+                field = value
+            }
         override val summaryEnabled = true
         override fun selectionSummary() = "First · A\nSecond · B"
     }
@@ -131,6 +136,11 @@ class NativeResponsiveChoiceGroupIntegrationTest {
                         assertTrue(anchor.hasFocus())
                         assertEquals(direction == View.LAYOUT_DIRECTION_RTL, firstField.left > secondField.left)
 
+                        val writes = controls.expansionWrites
+                        resize(wide - 1)
+                        assertTrue(anchor.hasFocus() && controls.choicesExpanded)
+                        assertEquals(writes, controls.expansionWrites)
+                        resize(wide)
                         host.requestFocus()
                         controls.choicesExpanded = false
                         resize(wide - 1)

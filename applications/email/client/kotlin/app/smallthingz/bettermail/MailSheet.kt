@@ -1,5 +1,6 @@
 package app.smallthingz.bettermail
 
+import smallthingz.ui.dsl.SettingsSection
 import android.content.Context
 import android.view.Gravity
 import android.view.View
@@ -92,14 +93,11 @@ internal class MailSheet(private val owner: AppCompatActivity) {
         content?.let { body.addView(it, -1, -2) }
         choices?.let { labels ->
             val recipe = appearance.groupSurfaces.settingsGroup
-            val group = recipe.create(host.context)
-            recipe.bind(group, colors)
+            val group = SettingsSection(host.context, colors, recipe, filterObscuredTouches = false)
             labels.forEachIndexed { index, label ->
-                val row = NativeSettingsRow(host.context, colors.settingsControls)
-                row.bind(label) { finish { pick?.invoke(this, index) } }
-                group.addRow(row, NativeGroupLayout.LayoutParams(-1, -2).apply { dividerTop = index > 0 })
+                group.row(label) { finish { pick?.invoke(this, index) } }
             }
-            body.addView(group, -1, -2)
+            body.addView(group.view, -1, -2)
         }
         fun button(label: String, primary: Boolean, click: (() -> Unit)?): NativeButtonTouchTarget {
             val recipe = if (primary) appearance.buttons.filled else appearance.buttons.text

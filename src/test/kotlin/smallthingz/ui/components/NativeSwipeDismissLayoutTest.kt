@@ -144,6 +144,34 @@ class NativeSwipeDismissLayoutTest {
         assertEquals(1, dismiss)
     }
 
+    @Test fun obscuredMoveCancelsHeldUndoAndAllowsNextTap() = fixture { view, action ->
+        var clicks = 0
+        var cancels = 0
+        action.setOnClickListener { view.runNoticeAction { clicks++ } }
+        action.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_CANCEL) cancels++
+            false
+        }
+        view.bindDismissal(1) { fail("Obscured swipe dismissed notice") }
+        val down = SystemClock.uptimeMillis()
+        send(view, down, 0, MotionEvent.ACTION_DOWN, 20f)
+        val move = MotionEvent.obtain(down, down + 10, MotionEvent.ACTION_MOVE, 1,
+            arrayOf(MotionEvent.PointerProperties().apply { id = 0 }),
+            arrayOf(MotionEvent.PointerCoords().apply { x = 180f; y = 30f }),
+            0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN,
+            MotionEvent.FLAG_WINDOW_IS_OBSCURED)
+        try { assertTrue(view.dispatchTouchEvent(move)) } finally { move.recycle() }
+        assertEquals(1, cancels)
+        assertFalse(action.isPressed)
+        send(view, down, 20, MotionEvent.ACTION_UP, 20f)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(0, clicks)
+        send(view, down + 30, 0, MotionEvent.ACTION_DOWN, 20f)
+        send(view, down + 30, 10, MotionEvent.ACTION_UP, 20f)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(1, clicks)
+    }
+
     private fun fixture(test: (NativeSwipeDismissLayout, View) -> Unit) {
         val controller = Robolectric.buildActivity(Activity::class.java).setup().visible()
         val activity = controller.get()

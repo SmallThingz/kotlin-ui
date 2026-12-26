@@ -110,6 +110,44 @@ class NativeRangeSliderBehaviorTest {
         assertEquals(listOf(27 to 35), commits)
     }
 
+    @Test fun focusChangingTrackPaddingOnReleaseRejectsStaleTargetBeforePreview() = withSlider {
+        val lower = slider.getChildAt(0)
+        assertTrue(slider.getChildAt(1).requestFocus())
+        lower.setOnFocusChangeListener { _, focused ->
+            if (focused) slider.setPadding(slider.width / 8, 0, 0, 0)
+        }
+        val time = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, time, .2f)
+        touch(MotionEvent.ACTION_UP, time, .45f)
+        assertTrue(lower.hasFocus())
+        assertTrue(slider.paddingLeft > 0)
+        assertEquals(11 to 35, values)
+        assertTrue(previews.isEmpty())
+        assertTrue(commits.isEmpty())
+    }
+
+    @Test fun finalPreviewMovingTrackRollsBackAndNextGestureCommits() = withSlider {
+        val record = checkNotNull(slider.onRangePreview)
+        slider.onRangePreview = { lower, upper ->
+            record(lower, upper)
+            if (lower != 11) slider.translationX = 8f
+        }
+        val time = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, time, .2f)
+        touch(MotionEvent.ACTION_UP, time, .45f)
+        assertEquals(2, previews.size)
+        assertTrue(previews.first().first > 11)
+        assertEquals(11 to 35, previews.last())
+        assertEquals(11 to 35, values)
+        assertTrue(commits.isEmpty())
+
+        slider.onRangePreview = record
+        val next = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, next, .2f)
+        touch(MotionEvent.ACTION_UP, next, .45f)
+        assertEquals(listOf(previews.first()), commits)
+    }
+
     @Test fun cancelAndRebindRetireTheDragBeforeAStaleRelease() = withSlider {
         for (explicitCancel in listOf(false, true)) {
             slider.setValues(11, 35)

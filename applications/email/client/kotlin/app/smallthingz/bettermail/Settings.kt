@@ -1,5 +1,6 @@
 package app.smallthingz.bettermail
 
+import smallthingz.ui.dsl.SettingsSection
 import android.content.Context
 import smallthingz.ui.icons.MaterialRoundedIcon as Glyph
 import smallthingz.ui.R as MailUi
@@ -46,16 +47,9 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
     val cleanup = mutableListOf<AutoCloseable>()
     var changed = false
     val recipe = appearance.groupSurfaces.settingsGroup
-    fun group() = recipe.create(body.context).also {
-        recipe.bind(it, colors)
-        body.addView(it, -1, -2)
+    fun group() = SettingsSection(body.context, colors, recipe).also {
+        body.addView(it.view, -1, -2)
     }
-    fun NativeGroupLayout.row(view: View) {
-        view.filterTouchesWhenObscured = true
-        val divider = pointerContent.childCount > 0
-        addRow(view, NativeGroupLayout.LayoutParams(-1, -2).apply { dividerTop = divider })
-    }
-    fun NativeGroupLayout.setting() = NativeSettingsRow(body.context, colors.settingsControls).also { row(it) }
     // Appearance and interactions are ordinary inline rows, without
     // nested section destinations or section-surface chrome.
     fun addInline(view: View, title: String) {
@@ -105,7 +99,7 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
     if (connectionRows != null) {
         val group = group()
         connectionRows.forEach { item ->
-            group.setting().bind(item.title, item.detail, glyph(Glyph.Devices), onClick = item.action)
+            group.row(item.title, item.detail, icon = glyph(Glyph.Devices), onClick = item.action)
         }
     } else {
         choice("Preview lines", "lines", prefs.previewLines, (0..5).toList())
@@ -118,7 +112,7 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
     if (home) {
         val general = group()
         fun destination(title: String, icon: Glyph, action: () -> Unit) {
-            general.setting().bind(title, icon = glyph(icon)) { open(action) }
+            general.row(title, icon = glyph(icon)) { open(action) }
             search?.add(title) { open(action) }
         }
         destination("Connections", Glyph.Devices) { connections() }
@@ -128,11 +122,11 @@ internal fun MainActivity.settingsPage(connectionRows: List<ConnectionRow>? = nu
         val labels = model.accounts.value
         if (labels.isNotEmpty()) {
             val accounts = group()
-            (accounts.layoutParams as LinearLayout.LayoutParams).topMargin = dp(spacing.stackedGapDp)
+            (accounts.view.layoutParams as LinearLayout.LayoutParams).topMargin = dp(spacing.stackedGapDp)
             labels.forEachIndexed { index, label ->
                 val user = label.substringBeforeLast(" · ")
                 val host = label.substringAfterLast(" · ")
-                accounts.setting().bind(user, host, getDrawable(MailUi.drawable.ic_group)) {
+                accounts.row(user, host, icon = getDrawable(MailUi.drawable.ic_group)) {
                     open {
                         if (model.accounts.value == labels) {
                             model.settingsIndex = index

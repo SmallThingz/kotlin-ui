@@ -20,12 +20,36 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import smallthingz.ui.controls.ControlPalette
+import smallthingz.ui.dsl.SettingsSection
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
 class NativeSettingsRowIntegrationTest {
+    @Test fun settingsSectionPreservesRowSemanticsAndOrder() = main {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val section = SettingsSection(context, NativeUiAppearance.Default.resolveColorScheme(context, false))
+        val info = section.row("Version", value = "1")
+        val custom = section.append(Button(context))
+        var clicks = 0
+        val command = section.row("Account", "Work", "Active", enabled = false, selected = true) { clicks++ }
+        assertSame(info, section.view.pointerContent.getChildAt(0))
+        assertSame(custom, section.view.pointerContent.getChildAt(1))
+        assertSame(command, section.view.pointerContent.getChildAt(2))
+        assertTrue(!(info.layoutParams as NativeGroupLayout.LayoutParams).dividerTop)
+        assertTrue((custom.layoutParams as NativeGroupLayout.LayoutParams).dividerTop)
+        assertTrue((command.layoutParams as NativeGroupLayout.LayoutParams).dividerTop)
+        assertTrue(!info.isClickable && !info.isFocusable && info.contentDescription == null)
+        assertTrue(command.isClickable && command.isFocusable && command.isSelected)
+        assertEquals("Account, Work, Active", command.contentDescription)
+        assertTrue(command.filterTouchesWhenObscured)
+        command.performClick()
+        assertEquals(0, clicks)
+        command.bind("Retired")
+        assertTrue(!command.isClickable && command.contentDescription == null)
+    }
+
     @Test fun newRowLabelsUseTheConfiguredDensityAndTypography() = main {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         fun configured(fontScale: Float, dpi: Int) =

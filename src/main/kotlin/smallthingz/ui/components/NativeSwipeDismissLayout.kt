@@ -201,7 +201,13 @@ open class NativeSwipeDismissLayout(context: Context) : FrameLayout(context), Na
             ignoreUntilDown = false
         }
         if (ignoreUntilDown || consumed) return true
-        if (!trusted(event) || action == MotionEvent.ACTION_CANCEL ||
+        // Copying an obscured event into CANCEL would cause ViewGroup's security
+        // filter to drop the cancellation too, leaving the child press live.
+        if (!trusted(event)) {
+            abortTouch()
+            return true
+        }
+        if (action == MotionEvent.ACTION_CANCEL ||
             (velocity != null && (event.pointerCount != 1 || event.getPointerId(0) != pointer || !canSwipe()))) {
             abortTouch(event)
             return true

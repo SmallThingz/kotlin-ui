@@ -1,13 +1,12 @@
 package app.smallthingz.bettermail
 
+import smallthingz.ui.dsl.SettingsSection
 import android.text.format.Formatter
 import android.widget.LinearLayout
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import smallthingz.ui.components.NativeGroupLayout
-import smallthingz.ui.components.NativeSettingsRow
 import smallthingz.ui.components.NativeUiAppearance
 import smallthingz.ui.email.EmailStorageChart
 import smallthingz.ui.email.ManagedMailStorage
@@ -31,16 +30,8 @@ internal fun MainActivity.storageSettings() {
     var confirmation: MailSheet? = null
     val pageSize = 40
     fun size(bytes: Long) = Formatter.formatFileSize(this, bytes)
-    fun NativeGroupLayout.row(title: String, detail: String? = null, value: String? = null, action: (() -> Unit)? = null, color: Int? = null) {
-        val cell = NativeSettingsRow(body.context, colors.settingsControls).apply {
-            filterTouchesWhenObscured = true
-            bind(title, detail, icon = color?.let { glyph(Glyph.Folder, it) }, value = value, onClick = action)
-        }
-        addRow(cell, NativeGroupLayout.LayoutParams(-1, -2).apply { dividerTop = pointerContent.childCount > 0 })
-    }
-    fun group() = recipe.create(body.context).also {
-        recipe.bind(it, colors)
-        body.addView(it, LinearLayout.LayoutParams(-1, -2).apply {
+    fun group() = SettingsSection(body.context, colors, recipe).also {
+        body.addView(it.view, LinearLayout.LayoutParams(-1, -2).apply {
             if (body.childCount > 1) topMargin = dp(spacing.stackedGapDp)
         })
     }
@@ -109,7 +100,8 @@ internal fun MainActivity.storageSettings() {
             for (entry in ManagedMailStorage.Category.entries) {
                 val count = snapshot.items.count { it.category == entry }
                 categories.row(entry.label, "$count item(s)", size(snapshot.totals.getValue(entry)),
-                    if (!working) ({ category = entry; page = 0; render() }) else null, color = categoryColors[entry.ordinal])
+                    icon = glyph(Glyph.Folder, categoryColors[entry.ordinal]),
+                    onClick = if (!working) ({ category = entry; page = 0; render() }) else null)
             }
             val selected = category
             if (selected != null) {
@@ -118,19 +110,19 @@ internal fun MainActivity.storageSettings() {
                 page = page.coerceIn(0, last)
                 val items = group()
                 items.row(selected.label, if (entries.isEmpty()) "No items" else "Showing ${page * pageSize + 1}–${minOf(entries.size, (page + 1) * pageSize)} of ${entries.size}",
-                    action = { category = null; page = 0; render() })
+                    onClick = { category = null; page = 0; render() })
                 entries.drop(page * pageSize).take(pageSize).forEach { item ->
                     val date = android.text.format.DateFormat.getDateFormat(this).format(Date(item.modifiedMillis))
                     val detail = if (item.removable) "$date • Tap to remove cached copy" else "$date • Protected"
-                    items.row(item.label, detail, size(item.bytes), if (!working && item.removable) ({ confirm(item, snapshot) }) else null)
+                    items.row(item.label, detail, size(item.bytes), onClick = if (!working && item.removable) ({ confirm(item, snapshot) }) else null)
                 }
-                if (page > 0) items.row("Previous items", action = { --page; render() })
-                if (page < last) items.row("Next items", action = { ++page; render() })
+                if (page > 0) items.row("Previous items", onClick = { --page; render() })
+                if (page < last) items.row("Next items", onClick = { ++page; render() })
             }
         }
         val info = group()
         info.row("What is protected?", "Local drafts, account/navigation data, credentials and mailbox metadata are not removable here. Other app data and downloaded files outside these managed directories are not included. Recent temporary attachments are protected.")
-        info.row("Refresh storage", action = if (!working) ({ refresh() }) else null)
+        info.row("Refresh storage", onClick = if (!working) ({ refresh() }) else null)
     }
     showPage("Storage", body, "storage", onBack = { settings() }) {
         closed = true

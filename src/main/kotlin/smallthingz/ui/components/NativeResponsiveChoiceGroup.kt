@@ -89,7 +89,7 @@ abstract class NativeResponsiveChoiceGroup(
         if (closed) return
         val visible = fields.filter { it.view.visibility != GONE }
         val next = responsiveChoiceLayout(panelWidth, visible.map(Field::minimumWidth), gap)
-        if (next == NativeResponsiveChoiceLayout.COMBINED && mode != next &&
+        if (next == NativeResponsiveChoiceLayout.COMBINED && mode != next && !choicesExpanded &&
             visible.any { it.focusTarget.hasFocus() || it.popupOpen() }) choicesExpanded = true
         mode = next
         val compact = mode == NativeResponsiveChoiceLayout.COMBINED

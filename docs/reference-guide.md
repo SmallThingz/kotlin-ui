@@ -500,3 +500,23 @@ window, runtime and retained-list APIs.
   the current window components. [sources and licenses](provenance.md)
 - Bind typed choices or action callbacks when upgrading an anchored menu.
   See [Anchored menus](#anchored-menus) for window ownership and dismissal.
+
+## Settings sections
+
+Use `smallthingz.ui.dsl.SettingsSection` to group information, commands and existing controls
+with one surface recipe and insertion-order dividers. Supply localized labels and accepted state.
+
+```kotlin
+val section = SettingsSection(context, colors, appearance.groupSurfaces.settingsGroup)
+section.row(versionLabel, value = version)
+val account = section.row(accountLabel, detail = address, enabled = canEdit) { editAccount() }
+section.append(notifications.view)
+body.addView(section.view, -1, -2)
+```
+
+Keep the returned row to update `account.isEnabled` or `account.isSelected`. To replace its
+copy, call `account.bind(accountLabel, detail = newAddress, onClick = ::editAccount)`.
+Omitting the action makes it informational again. A command announces title, detail and value
+together. Use a separate appended control for an independent action. The host closes controls
+such as `notifications` when retired. Generated rows filter obscured touches by default.
+Appended controls keep their own input policy.
